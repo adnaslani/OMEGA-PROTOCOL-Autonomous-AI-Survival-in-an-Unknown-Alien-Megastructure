@@ -20,3 +20,10 @@ print(
     f"{world.search_metrics['expanded_nodes']} expanded nodes,",
     f"{world.search_metrics['frontier_pushes']} frontier pushes",
 )
+print(
+    "Coordination metrics:",
+    f"{world.coordination_metrics['prevented_conflicts']} conflicts prevented,",
+    f"{world.coordination_metrics['rerouted_moves']} rerouted moves,",
+    f"{world.coordination_metrics['blocked_moves']} blocked moves,",
+    f"{world.coordination_metrics['yield_moves']} passage yields",
+)

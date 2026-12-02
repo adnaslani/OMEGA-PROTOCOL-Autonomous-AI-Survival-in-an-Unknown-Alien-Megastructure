@@ -158,3 +158,11 @@ Benchmark timings depend on the computer and Python version. The grid workload i
 ## Complexity
 
 For a graph with V rooms and E traversable connections, Dijkstra with a binary heap has worst-case time O((V + E) log V) and space O(V). A* has the same search bound, plus O(E) one-time heuristic-scale preprocessing per risk weight; it can expand fewer rooms when its heuristic is informative, but its worst case remains that of Dijkstra. With no complete geometric coordinates, the A* heuristic is zero and its search effort is equivalent to Dijkstra, with no reason to prefer it.
+
+## Multi-robot movement coordination
+
+Each simulation turn assigns objectives, then orders proposed moves by reward per baseline route-energy with robot ID as a deterministic tie-break. The prioritized planner reserves destination rooms and undirected passages for the turn. It replans lower-priority routes around occupied rooms and reservations, allowing safe detours while preventing two robots from entering the same room or traversing the same passage in opposite directions. Idle robots yield to an active mission when they occupy its planned route and can move to a safe neighboring room. A move is only accepted if the full conflict-free route fits the robot's remaining energy. Robots already at their assigned objective complete it without moving.
+
+The simulation reports avoided conflicts, rerouted moves, blocked moves, and passage yields. Each robot requires at most one additional shortest-path query per turn for movement coordination, so the movement phase is O(R(E + V) log V) in the worst case for R robots, plus objective-assignment searches. Reservation state uses O(R) space beyond the pathfinder's O(V) search memory.
+
+This is prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. Conflict-Based Search or a bounded time-expanded planner is a suitable next comparison for those cases.

@@ -62,6 +62,8 @@ def search(
     risk_weight: float = 2.0,
     coordinates=None,
     precomputed_heuristic_scale: float | None = None,
+    forbidden_nodes: set[str] | None = None,
+    forbidden_edges: set[tuple[str, str]] | None = None,
 ) -> SearchResult:
     """Find a minimum effective-cost route using Dijkstra or admissible A*.
 
@@ -86,6 +88,8 @@ def search(
         )
         if not math.isfinite(scale) or scale < 0:
             raise ValueError("precomputed heuristic scale must be finite and non-negative")
+    blocked_nodes = forbidden_nodes or set()
+    blocked_edges = forbidden_edges or set()
 
     def heuristic(node: str) -> float:
         if scale == 0.0 or coordinates is None or node not in coordinates or goal not in coordinates:
@@ -117,6 +121,11 @@ def search(
 
         for edge in graph.get(node, []):
             if not edge.open or not edge.known:
+                continue
+            if edge.target in blocked_nodes:
+                continue
+            edge_key = tuple(sorted((node, edge.target)))
+            if edge_key in blocked_edges:
                 continue
             candidate = known_cost + _edge_cost(edge, risk_weight)
             if candidate < distances.get(edge.target, math.inf):
