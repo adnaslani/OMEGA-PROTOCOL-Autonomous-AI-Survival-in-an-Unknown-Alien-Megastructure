@@ -65,6 +65,7 @@ class ConflictBasedSearchTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "no_solution_within_horizon")
         self.assertIsNone(result.paths)
+        self.assertGreater(result.low_level_states_expanded, 0)
 
     def test_horizon_and_high_level_limits_are_reported(self):
         graph = priority_trap_map()

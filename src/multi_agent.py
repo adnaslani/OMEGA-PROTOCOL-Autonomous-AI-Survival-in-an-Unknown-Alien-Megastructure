@@ -56,7 +56,7 @@ def _low_level_plan(
     agent: str,
     constraints: frozenset[Constraint],
     horizon: int,
-) -> tuple[list[str], int, int] | None:
+) -> tuple[list[str] | None, int | None, int]:
     blocked_vertices: dict[int, set[str]] = {}
     blocked_edges: dict[int, set[tuple[str, str]]] = {}
     for kind, constrained_agent, time, first, second in constraints:
@@ -68,7 +68,7 @@ def _low_level_plan(
             blocked_edges.setdefault(time, set()).add((first, second))
 
     if start in blocked_vertices.get(0, set()):
-        return None
+        return None, None, 0
 
     root = (start, 0)
     queue = deque([root])
@@ -110,7 +110,7 @@ def _low_level_plan(
             parent[next_state] = (room, time)
             queue.append(next_state)
 
-    return None
+    return None, None, expanded
 
 
 def _first_conflict(paths: dict[str, list[str]], horizon: int) -> _Conflict | None:
@@ -182,17 +182,18 @@ def conflict_based_search(
     low_level_searches = 0
     low_level_states = 0
     for agent in agents:
-        planned = _low_level_plan(
+        planned_path, planned_arrival, expanded = _low_level_plan(
             graph, starts[agent], goals[agent], agent, empty_constraints, max_time
         )
         low_level_searches += 1
-        if planned is None:
+        low_level_states += expanded
+        if planned_path is None or planned_arrival is None:
             return MultiAgentResult(
                 "cbs", "no_solution_within_horizon", None, {}, None, None,
                 0, low_level_searches, low_level_states, 0,
             )
-        root_paths[agent], root_arrivals[agent], expanded = planned
-        low_level_states += expanded
+        root_paths[agent] = planned_path
+        root_arrivals[agent] = planned_arrival
 
     sequence = itertools.count()
     root_cost = sum(root_arrivals.values())
@@ -219,15 +220,14 @@ def conflict_based_search(
                 continue
             visited.add(child_constraints)
             agent = new_constraint[1]
-            planned = _low_level_plan(
+            new_path, arrival, expanded = _low_level_plan(
                 graph, starts[agent], goals[agent], agent,
                 child_constraints, max_time,
             )
             low_level_searches += 1
-            if planned is None:
-                continue
-            new_path, arrival, expanded = planned
             low_level_states += expanded
+            if new_path is None or arrival is None:
+                continue
             child_paths = dict(paths)
             child_arrivals = dict(arrivals)
             child_paths[agent] = new_path
@@ -285,17 +285,17 @@ def prioritized_planning(
                     constraints.add(
                         ("edge", agent, time, room, other_path[time - 1])
                     )
-        planned = _low_level_plan(
+        path, arrival, expanded = _low_level_plan(
             graph, starts[agent], goals[agent], agent,
             frozenset(constraints), max_time,
         )
-        if planned is None:
+        low_level_states += expanded
+        if path is None or arrival is None:
             return MultiAgentResult(
                 "prioritized", "priority_order_failed", None, {}, None, None,
                 0, len(paths) + 1, low_level_states, 0,
             )
-        paths[agent], arrivals[agent], expanded = planned
-        low_level_states += expanded
+        paths[agent], arrivals[agent] = path, arrival
 
     return MultiAgentResult(
         "prioritized", "solved", paths, arrivals, sum(arrivals.values()),
