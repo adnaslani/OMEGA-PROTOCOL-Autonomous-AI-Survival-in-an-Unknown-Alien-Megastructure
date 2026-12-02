@@ -117,3 +117,44 @@ DELIVERABLES:
 
 ASSESSMENT CRITERIA:
 The project will be evaluated on problem decomposition, algorithm selection, original algorithm design, data structure selection, correctness, time and space complexity analysis, search-space reduction, multi-agent coordination, dynamic re-planning, resource optimization, experimental methodology, and scalability. A visually impressive simulation with weak algorithms will not receive a high grade. A basic 2D visualization is sufficient; the primary focus is algorithmic reasoning and measurable performance.
+## Running the starter simulation
+
+Requires Python 3.10 or newer. From the project directory, run:
+
+```powershell
+python main.py
+```
+
+## Running the automated checks
+
+The starter includes unit tests using Python's built-in `unittest` module. No extra packages are required:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, and objective completion.
+
+## Navigation strategy comparison
+
+The navigation module implements both Dijkstra and A*. Both optimize the same effective route cost:
+
+    edge cost + risk weight * edge risk
+
+A* uses a Manhattan lower bound scaled by the smallest traversable edge-cost-to-distance ratio. This keeps its heuristic admissible for geometric maps. If coordinates are missing or incomplete, the heuristic safely becomes zero, so A* behaves as Dijkstra and still returns an optimal route. The scale is computed once per risk weight and cached for repeated route queries. Call World.invalidate_navigation_cache after changing links, risk, or costs. Route searches report expanded nodes and frontier pushes; the simulation accumulates these counts. Dijkstra is the simulation default because the current weighted-grid benchmark did not show a useful A* reduction. A* remains selectable and should be preferred only when representative-map measurements justify its preprocessing and query overhead.
+
+Run the deterministic benchmark from the project directory:
+
+    python benchmarks/navigation_benchmark.py
+
+The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search.
+
+To include the 100,000-room target, run:
+
+    python benchmarks/navigation_benchmark.py --sizes 100 1000 10000 100000 --repeats 3
+
+Benchmark timings depend on the computer and Python version. The grid workload is a controlled comparison, not a substitute for tests on irregular maps with traps, doors, and changing hazards.
+
+## Complexity
+
+For a graph with V rooms and E traversable connections, Dijkstra with a binary heap has worst-case time O((V + E) log V) and space O(V). A* has the same search bound, plus O(E) one-time heuristic-scale preprocessing per risk weight; it can expand fewer rooms when its heuristic is informative, but its worst case remains that of Dijkstra. With no complete geometric coordinates, the A* heuristic is zero and its search effort is equivalent to Dijkstra, with no reason to prefer it.

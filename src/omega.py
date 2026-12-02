@@ -3,10 +3,11 @@ from __future__ import annotations
 """Small, dependency-free OMEGA PROTOCOL simulation starter."""
 
 from dataclasses import dataclass, field
-import heapq
 import json
 from pathlib import Path
 from typing import Any
+
+from src.navigation import SearchResult, heuristic_scale, search
 
 
 @dataclass
@@ -44,55 +45,72 @@ class World:
             room: [Edge(**edge) for edge in edges]
             for room, edges in data["graph"].items()
         }
+        self.coordinates: dict[str, tuple[float, float]] = {
+            room: tuple(point) for room, point in data.get("coordinates", {}).items()
+        }
         self.robots = [Robot(**robot) for robot in data["robots"]]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
         self.turn = 0
         self.score = 0.0
         self.discovered = set(data.get("initially_known", self.graph.keys()))
+        self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
+        self._heuristic_scale_cache: dict[float, float] = {}
+
+    def find_path(
+        self,
+        start: str,
+        goal: str,
+        *,
+        algorithm: str = "dijkstra",
+        risk_weight: float = 2.0,
+    ) -> SearchResult:
+        scale = None
+        if algorithm.lower() == "astar":
+            scale = self._heuristic_scale_cache.get(risk_weight)
+            if scale is None:
+                scale = heuristic_scale(self.graph, self.coordinates, risk_weight)
+                self._heuristic_scale_cache[risk_weight] = scale
+        result = search(
+            self.graph,
+            start,
+            goal,
+            algorithm=algorithm,
+            risk_weight=risk_weight,
+            coordinates=self.coordinates,
+            precomputed_heuristic_scale=scale,
+        )
+        self.search_metrics["expanded_nodes"] += result.expanded_nodes
+        self.search_metrics["frontier_pushes"] += result.frontier_pushes
+        self.search_metrics["calls"] += 1
+        return result
+
+    def invalidate_navigation_cache(self) -> None:
+        """Clear heuristic preprocessing after changing map links or edge costs."""
+        self._heuristic_scale_cache.clear()
 
     def path(self, start: str, goal: str, risk_weight: float = 2.0) -> list[str] | None:
-        """Dijkstra route over known, open links; risk is part of traversal cost."""
-        frontier = [(0.0, start)]
-        previous: dict[str, str | None] = {start: None}
-        distance = {start: 0.0}
-        while frontier:
-            current_cost, room = heapq.heappop(frontier)
-            if current_cost != distance[room]:
-                continue
-            if room == goal:
-                break
-            for edge in self.graph.get(room, []):
-                if not edge.open or not edge.known:
-                    continue
-                new_cost = current_cost + edge.cost + risk_weight * edge.risk
-                if new_cost < distance.get(edge.target, float("inf")):
-                    distance[edge.target] = new_cost
-                    previous[edge.target] = room
-                    heapq.heappush(frontier, (new_cost, edge.target))
-        if goal not in previous:
-            return None
-        result, room = [], goal
-        while room is not None:
-            result.append(room)
-            room = previous[room]
-        return list(reversed(result))
+        """Compatibility helper returning the default optimal route."""
+        return self.find_path(start, goal, risk_weight=risk_weight).path
 
     def assign(self) -> dict[str, Objective]:
-        """Greedy task assignment: best reward-to-route-cost per capable robot."""
+        """Greedy task assignment: best reward-to-route-energy per capable robot."""
         assignments: dict[str, Objective] = {}
-        available = [o for o in self.objectives if not o.complete]
+        available = [objective for objective in self.objectives if not objective.complete]
         for robot in self.robots:
-            choices = []
+            choices: list[tuple[float, Objective]] = []
             for objective in available:
                 if objective.required_ability and objective.required_ability not in robot.abilities:
                     continue
-                route = self.path(robot.position, objective.location)
-                if route is None:
+                result = self.find_path(robot.position, objective.location)
+                if result.path is None:
                     continue
-                travel = sum(self.edge(a, b).energy for a, b in zip(route, route[1:]))
-                if travel > robot.energy:
+                travel_energy = sum(
+                    self.edge(source, target).energy
+                    for source, target in zip(result.path, result.path[1:])
+                )
+                if travel_energy > robot.energy:
                     continue
-                choices.append((objective.reward / max(travel, 1.0), objective))
+                choices.append((objective.reward / max(travel_energy, 1.0), objective))
             if choices:
                 _, chosen = max(choices, key=lambda item: (item[0], item[1].reward))
                 assignments[robot.id] = chosen
@@ -100,7 +118,7 @@ class World:
         return assignments
 
     def edge(self, source: str, target: str) -> Edge:
-        return next(e for e in self.graph[source] if e.target == target)
+        return next(edge for edge in self.graph[source] if edge.target == target)
 
     def step(self) -> list[str]:
         """Move each robot one link toward its assigned objective and collect on arrival."""
@@ -111,7 +129,7 @@ class World:
             objective = assignments.get(robot.id)
             if not objective:
                 continue
-            route = self.path(robot.position, objective.location)
+            route = self.find_path(robot.position, objective.location).path
             if not route or len(route) < 2:
                 continue
             edge = self.edge(route[0], route[1])
@@ -129,13 +147,17 @@ class World:
         return log
 
     def summary(self) -> str:
-        done = sum(o.complete for o in self.objectives)
-        return (f"Turn: {self.turn} | score: {self.score:g} | objectives: {done}/{len(self.objectives)}\n" +
-                "\n".join(f"  {r.id} ({r.role}) @ {r.position}, energy {r.energy:g}" for r in self.robots))
+        done = sum(objective.complete for objective in self.objectives)
+        return (
+            f"Turn: {self.turn} | score: {self.score:g} | "
+            f"objectives: {done}/{len(self.objectives)}\n"
+            + "\n".join(
+                f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}"
+                for robot in self.robots
+            )
+        )
 
 
 def load_world(filename: str | Path) -> World:
     with open(filename, encoding="utf-8") as file:
         return World(json.load(file))
-
-
