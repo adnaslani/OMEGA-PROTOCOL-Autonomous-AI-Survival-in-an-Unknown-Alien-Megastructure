@@ -1,0 +1,5 @@
+scenario,rooms,directed_connections,agents,solver,status,sum_of_costs,makespan,high_level_nodes,low_level_searches,low_level_states_expanded,median_runtime_ms,peak_bytes,repetitions,max_time,high_level_limit
+priority_trap,6,12,2,prioritized,solved,4,2,0,2,15,0.0311,6376,5,8,
+priority_trap,6,12,2,cbs,solved,3,2,2,4,25,0.0518,4600,5,8,5000
+crossing_grid_4x4,16,48,3,prioritized,solved,18,6,0,3,177,0.2849,15528,5,18,
+crossing_grid_4x4,16,48,3,cbs,solved,18,6,3,7,442,0.8813,8960,5,18,5000

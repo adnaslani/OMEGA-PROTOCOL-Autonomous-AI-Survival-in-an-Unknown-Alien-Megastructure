@@ -133,7 +133,7 @@ The starter includes unit tests using Python's built-in `unittest` module. No ex
 python -m unittest discover -s tests -v
 ```
 
-The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, and objective completion.
+The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, and multi-agent planning.
 
 ## Navigation strategy comparison
 
@@ -165,4 +165,26 @@ Each simulation turn assigns objectives, then orders proposed moves by reward pe
 
 The simulation reports avoided conflicts, rerouted moves, blocked moves, and passage yields. Each robot requires at most one additional shortest-path query per turn for movement coordination, so the movement phase is O(R(E + V) log V) in the worst case for R robots, plus objective-assignment searches. Reservation state uses O(R) space beyond the pathfinder's O(V) search memory.
 
-This is prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. Conflict-Based Search or a bounded time-expanded planner is a suitable next comparison for those cases.
+The live simulation currently uses prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. A separate full-route CBS implementation is available below for comparison; it is not yet the simulation's default movement controller.
+
+## Conflict-Based Search comparison
+
+The separate multi-agent planner in src/multi_agent.py implements Conflict-Based Search (CBS) and a fixed-priority space-time baseline. Both plan discrete one-room-per-turn routes with wait actions. CBS detects the earliest shared-room or opposite-direction passage conflict, branches by adding an agent-specific constraint, and replans only the constrained agent. It minimizes the sum of arrival times within the configured horizon. This planning model currently does not account for robot energy, risk, or different movement speeds. The solver returns its status, paths, arrival times, high-level expansions, low-level searches, expanded low-level states, and detected conflicts.
+
+Example for planning already-assigned robot goals:
+
+    from src.multi_agent import conflict_based_search
+
+    starts = {robot.id: robot.position for robot in world.robots}
+    goals = {"R1": "E", "R2": "D", "R3": "F"}
+    result = conflict_based_search(world.graph, starts, goals)
+    if result.status == "solved":
+        print(result.paths)
+
+Run the comparison benchmark:
+
+    python benchmarks/multi_agent_benchmark.py
+
+The benchmark writes to benchmarks/results/multi_agent.csv. Its priority-trap case shows CBS reducing the sum of arrival times from 4 to 3; the 4x4 crossing case gives both solvers a score of 18, while CBS expands three high-level nodes. Runtime depends on the computer and Python version. These are small controlled cases, not evidence that CBS scales to the 100-robot extreme dataset.
+
+The CBS high-level search can grow exponentially with the number of conflicts. The implementation bounds both time horizon and high-level node count; a successful result is optimal for sum of arrival times within the horizon, while high_level_limit means optimality was not established before the resource bound. A low-level BFS takes O(H(V + E)) time and O(HV) space for horizon H. With L expanded CBS nodes and A agents, the bounded worst-case work is O(L A H(V + E)); high-level memory is O(L A H). Fixed-priority planning takes O(A H(V + E)) time but can return a worse solution or fail under an unlucky order.
