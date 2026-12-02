@@ -1,0 +1,7 @@
+dataset,rooms,connections,robots,objectives,feasible_pairs,strategy,assigned_robots,total_utility,median_total_assignment_ms,peak_assignment_bytes,repetitions,seed
+small,100,300,3,10,17,greedy,3,313.3882,2.0338,28127,1,20261303
+small,100,300,3,10,17,optimal,3,313.3882,2.2868,28936,1,20261303
+medium,1000,4000,8,50,173,greedy,8,883.1455,72.0388,653031,1,20262203
+medium,1000,4000,8,50,173,optimal,8,907.4005,72.8588,652936,1,20262203
+large,10000,40000,25,250,3236,greedy,25,2897.6025,3856.0505,17625455,1,20271203
+large,10000,40000,25,250,3236,optimal,25,2943.72,3798.1007,17625456,1,20271203
