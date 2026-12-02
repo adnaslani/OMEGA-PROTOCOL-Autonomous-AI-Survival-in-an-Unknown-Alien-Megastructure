@@ -1,0 +1,22 @@
+{
+  "initially_known": ["A", "B", "C", "D", "E", "F"],
+  "graph": {
+    "A": [{"target":"B","cost":1,"energy":2,"risk":0.0}, {"target":"C","cost":2,"energy":1,"risk":0.1}],
+    "B": [{"target":"A","cost":1,"energy":2,"risk":0.0}, {"target":"D","cost":1,"energy":2,"risk":0.0}, {"target":"E","cost":2,"energy":1,"risk":0.2}],
+    "C": [{"target":"A","cost":2,"energy":1,"risk":0.1}, {"target":"D","cost":1,"energy":2,"risk":0.0}],
+    "D": [{"target":"B","cost":1,"energy":2,"risk":0.0}, {"target":"C","cost":1,"energy":2,"risk":0.0}, {"target":"F","cost":2,"energy":2,"risk":0.3}],
+    "E": [{"target":"B","cost":2,"energy":1,"risk":0.2}, {"target":"F","cost":1,"energy":2,"risk":0.0}],
+    "F": [{"target":"D","cost":2,"energy":2,"risk":0.3}, {"target":"E","cost":1,"energy":2,"risk":0.0}]
+  },
+  "robots": [
+    {"id":"R1","role":"Scout","position":"A","energy":12,"abilities":["scan"]},
+    {"id":"R2","role":"Engineer","position":"B","energy":12,"abilities":["repair","open_door"]},
+    {"id":"R3","role":"Carrier","position":"C","energy":10,"abilities":["carry"]}
+  ],
+  "objectives": [
+    {"id":"O1","kind":"artifact","location":"F","reward":20,"required_ability":"carry"},
+    {"id":"O2","kind":"repair","location":"D","reward":12,"required_ability":"repair"},
+    {"id":"O3","kind":"scan","location":"E","reward":8,"required_ability":"scan"}
+  ]
+}
+
