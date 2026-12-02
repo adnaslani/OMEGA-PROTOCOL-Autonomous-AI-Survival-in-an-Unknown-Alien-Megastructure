@@ -24,6 +24,53 @@ class SearchResult:
     frontier_pushes: int
 
 
+@dataclass(frozen=True)
+class ShortestPathTree:
+    start: str
+    distances: dict[str, float]
+    predecessors: dict[str, str | None]
+    expanded_nodes: int
+    frontier_pushes: int
+
+    def path_to(self, goal: str) -> list[str] | None:
+        if goal not in self.distances:
+            return None
+        path = []
+        current: str | None = goal
+        while current is not None:
+            path.append(current)
+            current = self.predecessors[current]
+        path.reverse()
+        return path
+
+
+def dijkstra_tree(graph, start: str, *, risk_weight: float = 2.0) -> ShortestPathTree:
+    """Compute optimal routes from one source to every reachable room in one search."""
+    if not math.isfinite(risk_weight) or risk_weight < 0:
+        raise ValueError("risk_weight must be finite and non-negative")
+    distances = {start: 0.0}
+    predecessors: dict[str, str | None] = {start: None}
+    sequence = itertools.count()
+    frontier = [(0.0, next(sequence), start)]
+    expanded = 0
+    pushes = 1
+    while frontier:
+        current_cost, _, room = heapq.heappop(frontier)
+        if current_cost > distances.get(room, math.inf):
+            continue
+        expanded += 1
+        for edge in graph.get(room, []):
+            if not edge.open or not edge.known:
+                continue
+            candidate = current_cost + _edge_cost(edge, risk_weight)
+            if candidate < distances.get(edge.target, math.inf):
+                distances[edge.target] = candidate
+                predecessors[edge.target] = room
+                heapq.heappush(frontier, (candidate, next(sequence), edge.target))
+                pushes += 1
+    return ShortestPathTree(start, distances, predecessors, expanded, pushes)
+
+
 def _edge_cost(edge: TraversableEdge, risk_weight: float) -> float:
     value = edge.cost + risk_weight * edge.risk
     if not math.isfinite(value) or value < 0:

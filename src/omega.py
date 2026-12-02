@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from collections import Counter
 import json
+import math
 from pathlib import Path
 from typing import Any
 
-from src.navigation import SearchResult, heuristic_scale, search
+from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
+from src.task_allocation import greedy_assignment, maximum_weight_assignment
 
 
 @dataclass
@@ -61,6 +63,12 @@ class World:
             "prevented_conflicts": 0,
             "yield_moves": 0,
         }
+        self.assignment_metrics = {
+            "strategy": "optimal",
+            "candidate_pairs": 0,
+            "total_utility": 0.0,
+            "assigned_robots": 0,
+        }
         self._heuristic_scale_cache: dict[float, float] = {}
 
     def find_path(
@@ -103,30 +111,71 @@ class World:
         """Compatibility helper returning the default optimal route."""
         return self.find_path(start, goal, risk_weight=risk_weight).path
 
-    def assign(self) -> dict[str, Objective]:
-        """Greedy task assignment: best reward-to-route-energy per capable robot."""
-        assignments: dict[str, Objective] = {}
-        available = [objective for objective in self.objectives if not objective.complete]
+    def assign(
+        self,
+        *,
+        strategy: str = "optimal",
+        energy_weight: float = 0.5,
+        route_cost_weight: float = 0.25,
+    ) -> dict[str, Objective]:
+        """Assign unique objectives by maximum total reward-adjusted utility."""
+        normalized_strategy = strategy.lower()
+        if normalized_strategy not in {"optimal", "greedy"}:
+            raise ValueError("strategy must be 'optimal' or 'greedy'")
+        if (
+            not math.isfinite(energy_weight)
+            or not math.isfinite(route_cost_weight)
+            or energy_weight < 0
+            or route_cost_weight < 0
+        ):
+            raise ValueError("assignment penalty weights must be finite and non-negative")
+        objectives = [objective for objective in self.objectives if not objective.complete]
+        trees = {}
+        utilities = {}
         for robot in self.robots:
-            choices: list[tuple[float, Objective]] = []
-            for objective in available:
+            tree = trees.get(robot.position)
+            if tree is None:
+                tree = dijkstra_tree(self.graph, robot.position)
+                trees[robot.position] = tree
+                self.search_metrics["expanded_nodes"] += tree.expanded_nodes
+                self.search_metrics["frontier_pushes"] += tree.frontier_pushes
+                self.search_metrics["calls"] += 1
+            for objective in objectives:
                 if objective.required_ability and objective.required_ability not in robot.abilities:
                     continue
-                result = self.find_path(robot.position, objective.location)
-                if result.path is None:
+                route = tree.path_to(objective.location)
+                if route is None:
                     continue
                 travel_energy = sum(
                     self.edge(source, target).energy
-                    for source, target in zip(result.path, result.path[1:])
+                    for source, target in zip(route, route[1:])
                 )
                 if travel_energy > robot.energy:
                     continue
-                choices.append((objective.reward / max(travel_energy, 1.0), objective))
-            if choices:
-                _, chosen = max(choices, key=lambda item: (item[0], item[1].reward))
-                assignments[robot.id] = chosen
-                available.remove(chosen)
-        return assignments
+                route_cost = tree.distances[objective.location]
+                utilities[(robot.id, objective.id)] = (
+                    objective.reward
+                    - energy_weight * travel_energy
+                    - route_cost_weight * route_cost
+                )
+
+        robot_ids = [robot.id for robot in self.robots]
+        objective_ids = [objective.id for objective in objectives]
+        if normalized_strategy == "optimal":
+            result = maximum_weight_assignment(robot_ids, objective_ids, utilities)
+        elif normalized_strategy == "greedy":
+            result = greedy_assignment(robot_ids, objective_ids, utilities)
+        objective_by_id = {objective.id: objective for objective in objectives}
+        self.assignment_metrics = {
+            "strategy": normalized_strategy,
+            "candidate_pairs": len(utilities),
+            "total_utility": result.total_utility,
+            "assigned_robots": result.matched_robots,
+        }
+        return {
+            robot_id: objective_by_id[objective_id]
+            for robot_id, objective_id in result.assignments.items()
+        }
 
     def edge(self, source: str, target: str) -> Edge:
         return next(edge for edge in self.graph[source] if edge.target == target)

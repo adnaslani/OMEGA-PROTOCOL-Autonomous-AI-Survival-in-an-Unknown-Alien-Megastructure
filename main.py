@@ -15,6 +15,12 @@ print("\nFinal state")
 print(world.summary())
 print("Discovered rooms:", ", ".join(sorted(world.discovered)))
 print(
+    "Task allocation:",
+    f"{world.assignment_metrics['strategy']} strategy,",
+    f"{world.assignment_metrics['assigned_robots']} robots assigned,",
+    f"utility {world.assignment_metrics['total_utility']:.2f}",
+)
+print(
     "Pathfinding metrics:",
     f"{world.search_metrics['calls']} searches,",
     f"{world.search_metrics['expanded_nodes']} expanded nodes,",
