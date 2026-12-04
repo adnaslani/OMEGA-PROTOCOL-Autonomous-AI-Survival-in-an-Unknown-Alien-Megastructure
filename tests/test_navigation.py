@@ -61,6 +61,36 @@ class SearchAlgorithmTests(unittest.TestCase):
         world.invalidate_navigation_cache()
         self.assertFalse(world._heuristic_scale_cache)
 
+    def test_scanning_new_low_cost_link_refreshes_astar_heuristic_cache(self):
+        world = World({
+            "graph": {
+                "A": [
+                    {"target": "B", "cost": 5, "energy": 1},
+                    {"target": "C", "cost": 4.9, "energy": 1},
+                ],
+                "B": [{"target": "A", "cost": 5, "energy": 1}],
+                "C": [
+                    {"target": "A", "cost": 4.9, "energy": 1},
+                    {"target": "B", "cost": 0.01, "energy": 1, "known": False},
+                ],
+            },
+            "coordinates": {"A": [0, 0], "B": [1, 0], "C": [10, 0]},
+            "robots": [{"id": "R1", "role": "Scout", "position": "C", "energy": 4, "abilities": ["scan"]}],
+            "objectives": [],
+            "initially_known_edges": [["A", "B"], ["A", "C"]],
+        })
+
+        original = world.find_path("A", "B", algorithm="astar")
+        self.assertEqual(original.path, ["A", "B"])
+        self.assertTrue(world._heuristic_scale_cache)
+
+        world.scan("R1")
+        updated = world.find_path("A", "B", algorithm="astar")
+
+        self.assertEqual(updated.path, ["A", "C", "B"])
+        self.assertAlmostEqual(updated.total_cost, 4.91)
+        self.assertGreater(updated.total_cost, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

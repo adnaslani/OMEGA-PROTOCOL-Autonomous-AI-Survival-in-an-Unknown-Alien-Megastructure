@@ -7,6 +7,10 @@ from src.omega import World
 
 
 class TaskAllocationTests(unittest.TestCase):
+    def test_assignment_rejects_utility_for_unknown_robot_or_objective(self):
+        with self.assertRaisesRegex(ValueError, "unknown robot or objective"):
+            maximum_weight_assignment(["R1"], ["O1"], {("R2", "O1"): 5})
+
     def test_hungarian_beats_row_order_greedy_on_competing_tasks(self):
         utilities = {
             ("R1", "O1"): 10,

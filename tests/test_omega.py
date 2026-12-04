@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from src.omega import World
+from src.omega import Hostile, World
 
 
 def make_world(graph, robots=None, objectives=None):
@@ -39,6 +39,13 @@ class NavigationTests(unittest.TestCase):
 
 
 class AssignmentAndSimulationTests(unittest.TestCase):
+    def test_scenario_rejects_connections_to_unknown_rooms(self):
+        with self.assertRaisesRegex(ValueError, "unknown room"):
+            make_world(
+                {"A": [{"target": "missing"}]},
+                robots=[{"id": "R1", "role": "Scout", "position": "A", "energy": 1}],
+            )
+
     def test_assignment_requires_ability_and_enough_energy(self):
         world = make_world(
             {"A": [{"target": "B", "energy": 3}], "B": []},
@@ -191,6 +198,75 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.event_metrics["routes_invalidated"], 1)
         self.assertEqual(world.robots[0].position, "A")
         self.assertTrue(any("EVENT close-B-C" in event for event in events))
+
+    def test_hostile_pursues_nearest_detected_robot(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "C", "energy": 3}],
+            "objectives": [],
+            "hostiles": [{"id": "H1", "position": "A", "detection_range": 3}],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.hostiles[0].position, "B")
+        self.assertEqual(world.hostile_metrics["pursuit_moves"], 1)
+        self.assertTrue(any("HOSTILE H1 moved to B" in event for event in events))
+
+    def test_hostile_attack_reduces_robot_health_and_counts_damage(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [{"id": "R1", "role": "Scout", "position": "B", "energy": 3, "health": 50}],
+            "objectives": [],
+            "hostiles": [{
+                "id": "H1", "position": "A", "detection_range": 2,
+                "attack_range": 0, "damage": 15,
+            }],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.robots[0].health, 35)
+        self.assertEqual(world.hostile_metrics["attacks"], 1)
+        self.assertTrue(any("hit R1" in event for event in events))
+
+    def test_idle_robot_does_not_yield_into_hostile_room(self):
+        world = make_world(
+            {
+                "S": [{"target": "X"}],
+                "X": [{"target": "S"}, {"target": "G"}, {"target": "Y"}],
+                "G": [{"target": "X"}],
+                "Y": [{"target": "X"}],
+            },
+            robots=[
+                {"id": "R1", "role": "Carrier", "position": "S", "energy": 5, "abilities": ["carry"]},
+                {"id": "R2", "role": "Engineer", "position": "X", "energy": 5},
+            ],
+            objectives=[{"id": "O1", "kind": "artifact", "location": "G", "reward": 10, "required_ability": "carry"}],
+        )
+        world.hostiles = [Hostile("H1", "Y", detection_range=0)]
+
+        world.step()
+
+        self.assertEqual(world.robots[1].position, "X")
+        self.assertNotEqual(world.robots[1].position, world.hostiles[0].position)
+
+    def test_hostile_patrol_advances_between_waypoints(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [],
+            "objectives": [],
+            "hostiles": [{"id": "H1", "position": "B", "patrol": ["B", "A"]}],
+        })
+
+        world.step()
+        self.assertEqual(world.hostiles[0].position, "A")
+        world.step()
+        self.assertEqual(world.hostiles[0].position, "B")
 
     def test_example_runs_with_exploration_event_replanning_and_all_goals(self):
         scenario_path = Path(__file__).resolve().parents[1] / "data" / "scenario.json"
