@@ -195,7 +195,17 @@ The world can contain connections that robots have not discovered yet. Set initi
 
 The sample scenario starts with a partial map. At turn 3, event E1 closes connection D-F. World.step applies due events before assigning tasks, records any stored route that used the changed connection, clears cached navigation data, and plans again on the updated graph. The run currently ends with all three objectives completed and reports scans, newly discovered rooms, applied events, invalidated routes, and energy consumed.
 
-Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Event probabilities, damage, communication loss, and hostile behavior are not part of this implementation yet.
+Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Probabilistic events and communication loss are not implemented.
+
+## Hostile machine behavior
+
+Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, and damage. A machine follows its patrol until it detects a living robot, then pursues the closest detected robot along the true open map. Robots block routes through each hostile's current and predicted next room. Hostiles attack robots that end a turn within attack range; health and disabled-robot counts are reported. The behavior is deterministic and uses shortest-hop pursuit. It does not implement adversarial search, learned behavior prediction, combat choices, or hostile uncertainty.
+
+Run the small hostile-response example with:
+
+    python main.py data/hostile_scenario.json
+
+The default sample mission remains available with `python main.py`.
 
 ## Conflict-Based Search comparison
 

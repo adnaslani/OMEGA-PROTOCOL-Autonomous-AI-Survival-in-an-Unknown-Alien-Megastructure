@@ -1,7 +1,13 @@
 from pathlib import Path
+import argparse
 from src.omega import load_world
 
-world = load_world(Path(__file__).parent / "data" / "scenario.json")
+parser = argparse.ArgumentParser(description="Run an OMEGA PROTOCOL simulation scenario.")
+parser.add_argument("scenario", nargs="?", default="data/scenario.json", help="scenario JSON file")
+scenario_path = Path(parser.parse_args().scenario)
+if not scenario_path.is_absolute():
+    scenario_path = Path(__file__).parent / scenario_path
+world = load_world(scenario_path)
 print("OMEGA PROTOCOL - starter simulation")
 print(world.summary())
 for _ in range(12):
@@ -25,6 +31,12 @@ print(
     f"{world.event_metrics['routes_invalidated']} planned routes invalidated",
 )
 print(f"Energy consumed: {world.energy_consumed:g}")
+print(
+    "Hostile activity:",
+    f"{world.hostile_metrics['pursuit_moves']} pursuit moves,",
+    f"{world.hostile_metrics['attacks']} attacks,",
+    f"{world.hostile_metrics['robot_losses']} robot losses",
+)
 print(
     "Task allocation:",
     f"{world.assignment_metrics['strategy']} strategy,",

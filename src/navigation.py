@@ -44,7 +44,9 @@ class ShortestPathTree:
         return path
 
 
-def dijkstra_tree(graph, start: str, *, risk_weight: float = 2.0) -> ShortestPathTree:
+def dijkstra_tree(
+    graph, start: str, *, risk_weight: float = 2.0, forbidden_nodes: set[str] | None = None
+) -> ShortestPathTree:
     """Compute optimal routes from one source to every reachable room in one search."""
     if not math.isfinite(risk_weight) or risk_weight < 0:
         raise ValueError("risk_weight must be finite and non-negative")
@@ -52,6 +54,7 @@ def dijkstra_tree(graph, start: str, *, risk_weight: float = 2.0) -> ShortestPat
     predecessors: dict[str, str | None] = {start: None}
     sequence = itertools.count()
     frontier = [(0.0, next(sequence), start)]
+    blocked_nodes = forbidden_nodes or set()
     expanded = 0
     pushes = 1
     while frontier:
@@ -60,7 +63,7 @@ def dijkstra_tree(graph, start: str, *, risk_weight: float = 2.0) -> ShortestPat
             continue
         expanded += 1
         for edge in graph.get(room, []):
-            if not edge.open or not edge.known:
+            if not edge.open or not edge.known or edge.target in blocked_nodes:
                 continue
             candidate = current_cost + _edge_cost(edge, risk_weight)
             if candidate < distances.get(edge.target, math.inf):

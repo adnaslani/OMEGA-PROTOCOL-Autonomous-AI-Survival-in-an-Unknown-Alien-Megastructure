@@ -1,0 +1,17 @@
+{
+  "graph": {
+    "A": [{"target": "B", "cost": 1, "energy": 1}, {"target": "C", "cost": 1, "energy": 1}],
+    "B": [{"target": "A", "cost": 1, "energy": 1}, {"target": "D", "cost": 1, "energy": 1}],
+    "C": [{"target": "A", "cost": 1, "energy": 1}, {"target": "D", "cost": 1, "energy": 1}],
+    "D": [{"target": "B", "cost": 1, "energy": 1}, {"target": "C", "cost": 1, "energy": 1}]
+  },
+  "robots": [
+    {"id": "R1", "role": "Scout", "position": "A", "energy": 12, "health": 60, "abilities": ["scan"]}
+  ],
+  "objectives": [
+    {"id": "O1", "kind": "signal", "location": "D", "reward": 10}
+  ],
+  "hostiles": [
+    {"id": "H1", "position": "B", "patrol": ["B", "A"], "detection_range": 2, "attack_range": 0, "damage": 20}
+  ]
+}

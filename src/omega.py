@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import Counter
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -30,6 +31,18 @@ class Robot:
     position: str
     energy: float
     abilities: list[str] = field(default_factory=list)
+    health: float = 100.0
+
+
+@dataclass
+class Hostile:
+    id: str
+    position: str
+    patrol: list[str] = field(default_factory=list)
+    detection_range: int = 3
+    attack_range: int = 0
+    damage: float = 10.0
+    patrol_index: int = 0
 
 
 @dataclass
@@ -58,6 +71,7 @@ class World:
             room: tuple(point) for room, point in data.get("coordinates", {}).items()
         }
         self.robots = [Robot(**robot) for robot in data["robots"]]
+        self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
         self.turn = 0
         self.score = 0.0
@@ -81,6 +95,7 @@ class World:
         self._last_planned_routes: dict[str, list[str]] = {}
         self.event_metrics = {"applied": 0, "routes_invalidated": 0}
         self.exploration_metrics = {"scans": 0, "rooms_revealed": 0}
+        self.hostile_metrics = {"patrol_moves": 0, "pursuit_moves": 0, "attacks": 0, "robot_losses": 0}
         self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
         self.coordination_metrics = {
             "blocked_moves": 0,
@@ -204,6 +219,58 @@ class World:
             )
         return messages
 
+    def _true_path(self, start: str, goal: str) -> list[str] | None:
+        """Find a shortest path over the hostile machines' full map knowledge."""
+        queue = deque([start])
+        predecessor: dict[str, str | None] = {start: None}
+        while queue:
+            room = queue.popleft()
+            if room == goal:
+                route = []
+                while room is not None:
+                    route.append(room)
+                    room = predecessor[room]
+                return list(reversed(route))
+            for edge in self.graph.get(room, []):
+                if edge.open and edge.target not in predecessor:
+                    predecessor[edge.target] = room
+                    queue.append(edge.target)
+        return None
+
+    def _room_distance(self, start: str, goal: str) -> int | None:
+        route = self._true_path(start, goal)
+        return len(route) - 1 if route else None
+
+    def _hostile_moves(self) -> tuple[dict[str, str], set[str]]:
+        moves: dict[str, str] = {}
+        pursuit_rooms: set[str] = set()
+        for hostile in self.hostiles:
+            targets = []
+            for robot in self.robots:
+                if robot.health <= 0:
+                    continue
+                distance = self._room_distance(hostile.position, robot.position)
+                if distance is not None and distance <= hostile.detection_range:
+                    targets.append((distance, robot.id, robot.position))
+            target_room = min(targets)[2] if targets else None
+            if target_room is not None:
+                route = self._true_path(hostile.position, target_room)
+                if route and len(route) > 1:
+                    moves[hostile.id] = route[1]
+                    pursuit_rooms.add(route[1])
+                else:
+                    moves[hostile.id] = hostile.position
+            elif hostile.patrol:
+                patrol_index = hostile.patrol_index
+                if hostile.position == hostile.patrol[patrol_index % len(hostile.patrol)]:
+                    patrol_index = (patrol_index + 1) % len(hostile.patrol)
+                waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
+                route = self._true_path(hostile.position, waypoint)
+                moves[hostile.id] = route[1] if route and len(route) > 1 else hostile.position
+            else:
+                moves[hostile.id] = hostile.position
+        return moves, pursuit_rooms
+
     def find_path(
         self,
         start: str,
@@ -263,12 +330,15 @@ class World:
         ):
             raise ValueError("assignment penalty weights must be finite and non-negative")
         objectives = [objective for objective in self.objectives if not objective.complete]
+        hostile_next_rooms = self._hostile_moves()[1]
+        hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
         trees = {}
         utilities = {}
-        for robot in self.robots:
+        active_robots = [robot for robot in self.robots if robot.health > 0]
+        for robot in active_robots:
             tree = trees.get(robot.position)
             if tree is None:
-                tree = dijkstra_tree(self.graph, robot.position)
+                tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=hostile_rooms)
                 trees[robot.position] = tree
                 self.search_metrics["expanded_nodes"] += tree.expanded_nodes
                 self.search_metrics["frontier_pushes"] += tree.frontier_pushes
@@ -292,7 +362,7 @@ class World:
                     - route_cost_weight * route_cost
                 )
 
-        robot_ids = [robot.id for robot in self.robots]
+        robot_ids = [robot.id for robot in active_robots]
         objective_ids = [objective.id for objective in objectives]
         if normalized_strategy == "optimal":
             result = maximum_weight_assignment(robot_ids, objective_ids, utilities)
@@ -317,10 +387,23 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
+        hostile_moves, hostile_next_rooms = self._hostile_moves()
+        pursuing_ids = {
+            hostile.id for hostile in self.hostiles
+            if any(
+                robot.health > 0
+                and (distance := self._room_distance(hostile.position, robot.position)) is not None
+                and distance <= hostile.detection_range
+                for robot in self.robots
+            )
+        }
+        hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
         assignments = self.assign()
         candidates = []
 
         for robot in self.robots:
+            if robot.health <= 0:
+                continue
             objective = assignments.get(robot.id)
             if objective and robot.position == objective.location:
                 objective.complete = True
@@ -344,7 +427,7 @@ class World:
             if target_room is None or target_room == robot.position:
                 continue
 
-            baseline = self.find_path(robot.position, target_room).path
+            baseline = self.find_path(robot.position, target_room, forbidden_nodes=hostile_rooms).path
             if not baseline or len(baseline) < 2:
                 continue
             baseline_energy = sum(
@@ -357,7 +440,7 @@ class World:
             )
 
         candidates.sort(key=lambda item: (item[0], item[1]))
-        occupancy = Counter(robot.position for robot in self.robots)
+        occupancy = Counter(robot.position for robot in self.robots if robot.health > 0)
         reserved_destinations: set[str] = set()
         reserved_edges: set[tuple[str, str]] = set()
         active_routes = [baseline for _, _, _, _, _, baseline, _ in candidates]
@@ -373,6 +456,8 @@ class World:
         # robot's planned route. This prevents completed objectives from
         # permanently blocking narrow passages.
         for robot in sorted(self.robots, key=lambda item: item.id):
+            if robot.health <= 0:
+                continue
             if robot.id in moving_robot_ids or robot.position not in route_rooms:
                 continue
             alternatives = []
@@ -410,7 +495,7 @@ class World:
                 for room, count in occupancy.items()
                 if room != robot.position or count > 1
             }
-            forbidden_nodes = occupied_by_others | reserved_destinations
+            forbidden_nodes = occupied_by_others | reserved_destinations | hostile_rooms
             intended_edge = tuple(sorted((robot.position, baseline[1])))
             baseline_conflict = (
                 baseline[1] in forbidden_nodes or intended_edge in reserved_edges
@@ -465,6 +550,32 @@ class World:
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
             elif task_kind == "exploration":
                 log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
+
+        occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
+        for hostile in self.hostiles:
+            next_room = hostile_moves.get(hostile.id, hostile.position)
+            if next_room == hostile.position or next_room not in occupied_hostile_rooms:
+                if next_room != hostile.position:
+                    hostile.position = next_room
+                    pursuing = hostile.id in pursuing_ids
+                    metric = "pursuit_moves" if pursuing else "patrol_moves"
+                    self.hostile_metrics[metric] += 1
+                    if not pursuing and hostile.patrol:
+                        if next_room == hostile.patrol[hostile.patrol_index % len(hostile.patrol)]:
+                            hostile.patrol_index = (hostile.patrol_index + 1) % len(hostile.patrol)
+                    log.append(f"HOSTILE {hostile.id} moved to {next_room}")
+        for hostile in self.hostiles:
+            for robot in self.robots:
+                if robot.health <= 0:
+                    continue
+                distance = self._room_distance(hostile.position, robot.position)
+                if distance is not None and distance <= hostile.attack_range:
+                    robot.health = max(0.0, robot.health - hostile.damage)
+                    self.hostile_metrics["attacks"] += 1
+                    log.append(f"HOSTILE {hostile.id} hit {robot.id} (-{hostile.damage:g} health)")
+                    if robot.health == 0:
+                        self.hostile_metrics["robot_losses"] += 1
+                        log.append(f"{robot.id} was disabled")
         return log
 
     def summary(self) -> str:
@@ -473,7 +584,7 @@ class World:
             f"Turn: {self.turn} | score: {self.score:g} | "
             f"objectives: {done}/{len(self.objectives)}\n"
             + "\n".join(
-                f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}"
+                f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}, health {robot.health:g}"
                 for robot in self.robots
             )
         )
