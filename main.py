@@ -15,6 +15,17 @@ print("\nFinal state")
 print(world.summary())
 print("Discovered rooms:", ", ".join(sorted(world.discovered)))
 print(
+    "Exploration:",
+    f"{world.exploration_metrics['scans']} scans,",
+    f"{world.exploration_metrics['rooms_revealed']} new rooms revealed",
+)
+print(
+    "Dynamic events:",
+    f"{world.event_metrics['applied']} applied,",
+    f"{world.event_metrics['routes_invalidated']} planned routes invalidated",
+)
+print(f"Energy consumed: {world.energy_consumed:g}")
+print(
     "Task allocation:",
     f"{world.assignment_metrics['strategy']} strategy,",
     f"{world.assignment_metrics['assigned_robots']} robots assigned,",

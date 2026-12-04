@@ -4,7 +4,6 @@
     "B",
     "C",
     "D",
-    "E",
     "F"
   ],
   "graph": {
@@ -20,6 +19,12 @@
         "cost": 2,
         "energy": 1,
         "risk": 0.1
+      },
+      {
+        "target": "F",
+        "cost": 4,
+        "energy": 2,
+        "risk": 0.2
       }
     ],
     "B": [
@@ -102,6 +107,12 @@
         "cost": 1,
         "energy": 2,
         "risk": 0.0
+      },
+      {
+        "target": "A",
+        "cost": 4,
+        "energy": 2,
+        "risk": 0.2
       }
     ]
   },
@@ -183,5 +194,33 @@
       4,
       2
     ]
-  }
+  },
+  "initially_known_edges": [
+    [
+      "A",
+      "B"
+    ],
+    [
+      "B",
+      "D"
+    ],
+    [
+      "C",
+      "D"
+    ],
+    [
+      "D",
+      "F"
+    ]
+  ],
+  "scan_energy": 1,
+  "events": [
+    {
+      "target": "F",
+      "id": "E1",
+      "type": "close_edge",
+      "turn": 3,
+      "source": "D"
+    }
+  ]
 }

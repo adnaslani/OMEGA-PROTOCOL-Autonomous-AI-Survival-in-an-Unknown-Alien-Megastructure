@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from src.omega import World
 
@@ -146,6 +147,65 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         world.step()
         self.assertTrue(world.objectives[0].complete)
         self.assertEqual(world.score, 10)
+
+    def test_scan_reveals_only_adjacent_unknown_links_and_costs_energy(self):
+        world = World({
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "scan_energy": 1,
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 4, "abilities": ["scan"]}],
+            "objectives": [],
+        })
+        discoveries = world.scan("R1")
+        self.assertTrue(discoveries)
+        self.assertEqual(world.discovered, {"A", "B"})
+        self.assertTrue(world.graph["A"][0].known)
+        self.assertFalse(world.graph["B"][1].known)
+        self.assertEqual(world.robots[0].energy, 3)
+        self.assertEqual(world.energy_consumed, 1)
+
+    def test_dynamic_door_closure_replans_around_old_route(self):
+        world = make_world(
+            {
+                "A": [{"target": "B"}, {"target": "D"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "A"}, {"target": "C"}],
+            },
+            robots=[{"id": "R1", "role": "Engineer", "position": "A", "energy": 8, "abilities": ["repair"]}],
+            objectives=[{"id": "O1", "kind": "repair", "location": "C", "reward": 10, "required_ability": "repair"}],
+        )
+        world.dynamic_events = [{
+            "id": "close-B-C", "turn": 2, "type": "close_edge", "source": "B", "target": "C"
+        }]
+        world.step()
+        self.assertEqual(world.robots[0].position, "B")
+        self.assertEqual(world._last_planned_routes["R1"], ["A", "B", "C"])
+        events = world.step()
+        self.assertFalse(world.edge("B", "C").open)
+        self.assertEqual(world.event_metrics["routes_invalidated"], 1)
+        self.assertEqual(world.robots[0].position, "A")
+        self.assertTrue(any("EVENT close-B-C" in event for event in events))
+
+    def test_example_runs_with_exploration_event_replanning_and_all_goals(self):
+        scenario_path = Path(__file__).resolve().parents[1] / "data" / "scenario.json"
+        import json
+        with scenario_path.open(encoding="utf-8") as handle:
+            world = World(json.load(handle))
+        for _ in range(12):
+            world.step()
+            if all(objective.complete for objective in world.objectives):
+                break
+        self.assertTrue(all(objective.complete for objective in world.objectives))
+        self.assertEqual(world.score, 40)
+        self.assertGreater(world.exploration_metrics["scans"], 0)
+        self.assertGreater(world.event_metrics["applied"], 0)
+        self.assertGreater(world.event_metrics["routes_invalidated"], 0)
 
 
 if __name__ == "__main__":

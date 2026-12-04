@@ -48,6 +48,12 @@ class World:
             room: [Edge(**edge) for edge in edges]
             for room, edges in data["graph"].items()
         }
+        initially_known_edges = data.get("initially_known_edges")
+        if initially_known_edges is not None:
+            known_pairs = {frozenset(pair) for pair in initially_known_edges}
+            for source, edges in self.graph.items():
+                for edge in edges:
+                    edge.known = edge.known and frozenset((source, edge.target)) in known_pairs
         self.coordinates: dict[str, tuple[float, float]] = {
             room: tuple(point) for room, point in data.get("coordinates", {}).items()
         }
@@ -55,7 +61,26 @@ class World:
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
         self.turn = 0
         self.score = 0.0
-        self.discovered = set(data.get("initially_known", self.graph.keys()))
+        robot_starts = {robot.position for robot in self.robots}
+        visible_endpoints = {
+            endpoint
+            for source, edges in self.graph.items()
+            for edge in edges
+            if edge.known
+            for endpoint in (source, edge.target)
+        }
+        self.discovered = (
+            set(data.get("initially_known", robot_starts))
+            | robot_starts
+            | visible_endpoints
+        )
+        self.scan_energy = float(data.get("scan_energy", 1.0))
+        self.energy_consumed = 0.0
+        self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
+        self._applied_event_ids: set[str] = set()
+        self._last_planned_routes: dict[str, list[str]] = {}
+        self.event_metrics = {"applied": 0, "routes_invalidated": 0}
+        self.exploration_metrics = {"scans": 0, "rooms_revealed": 0}
         self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
         self.coordination_metrics = {
             "blocked_moves": 0,
@@ -70,6 +95,114 @@ class World:
             "assigned_robots": 0,
         }
         self._heuristic_scale_cache: dict[float, float] = {}
+
+    @staticmethod
+    def _edge_key(first: str, second: str) -> frozenset[str]:
+        return frozenset((first, second))
+
+    def scan(self, robot_id: str) -> list[str]:
+        """Reveal unknown connections and adjacent rooms from one robot's room."""
+        robot = next(robot for robot in self.robots if robot.id == robot_id)
+        if "scan" not in robot.abilities:
+            return []
+        unknown_edges = [edge for edge in self.graph.get(robot.position, []) if not edge.known]
+        if not unknown_edges:
+            return []
+        if robot.energy < self.scan_energy:
+            return [f"{robot.id}: not enough energy to scan"]
+
+        robot.energy -= self.scan_energy
+        self.energy_consumed += self.scan_energy
+        self.exploration_metrics["scans"] += 1
+        messages = []
+        for edge in unknown_edges:
+            edge.known = True
+            newly_discovered = edge.target not in self.discovered
+            self.discovered.add(edge.target)
+            reverse = next(
+                (candidate for candidate in self.graph.get(edge.target, [])
+                 if candidate.target == robot.position),
+                None,
+            )
+            if reverse is not None:
+                reverse.known = True
+            if newly_discovered:
+                self.exploration_metrics["rooms_revealed"] += 1
+                messages.append(f"{robot.id}: discovered room {edge.target} from {robot.position}")
+            else:
+                messages.append(f"{robot.id}: mapped connection {robot.position}-{edge.target}")
+        return messages
+
+    def _frontier_target(self, robot: Robot) -> tuple[str, int] | None:
+        """Choose the reachable known room with the most unknown exits per travel cost."""
+        tree = dijkstra_tree(self.graph, robot.position)
+        self.search_metrics["expanded_nodes"] += tree.expanded_nodes
+        self.search_metrics["frontier_pushes"] += tree.frontier_pushes
+        self.search_metrics["calls"] += 1
+        candidates = []
+        for room in sorted(self.discovered):
+            unknown_count = sum(not edge.known for edge in self.graph.get(room, []))
+            if unknown_count == 0:
+                continue
+            route = tree.path_to(room)
+            if route is None:
+                continue
+            route_energy = sum(
+                self.edge(source, target).energy
+                for source, target in zip(route, route[1:])
+            )
+            if route_energy + self.scan_energy > robot.energy:
+                continue
+            route_cost = tree.distances[room]
+            value = unknown_count / max(1.0, route_cost + route_energy)
+            candidates.append((value, unknown_count, -route_cost, room))
+        if not candidates:
+            return None
+        _, unknown_count, _, room = max(candidates)
+        return room, unknown_count
+
+    def _apply_dynamic_events(self) -> list[str]:
+        messages = []
+        for index, event in enumerate(self.dynamic_events):
+            event_id = event.get("id", f"event-{index + 1}")
+            if event_id in self._applied_event_ids or event["turn"] > self.turn:
+                continue
+            event_type = event["type"]
+            if event_type not in {"close_edge", "open_edge"}:
+                raise ValueError(f"Unsupported dynamic event type: {event_type}")
+            source, target = event["source"], event["target"]
+            matching_edges = []
+            for room, edges in self.graph.items():
+                for edge in edges:
+                    if self._edge_key(room, edge.target) == self._edge_key(source, target):
+                        matching_edges.append((room, edge))
+            if not matching_edges:
+                raise ValueError(f"Dynamic event {event_id!r} refers to an unknown connection")
+
+            should_open = event_type == "open_edge"
+            changed = False
+            for _, edge in matching_edges:
+                if edge.open != should_open:
+                    edge.open = should_open
+                    changed = True
+            invalidated = 0
+            if changed:
+                edge_key = self._edge_key(source, target)
+                invalidated = sum(
+                    any(self._edge_key(left, right) == edge_key
+                        for left, right in zip(route, route[1:]))
+                    for route in self._last_planned_routes.values()
+                )
+                self.event_metrics["routes_invalidated"] += invalidated
+                self.invalidate_navigation_cache()
+            self.event_metrics["applied"] += 1
+            self._applied_event_ids.add(event_id)
+            state = "opened" if should_open else "closed"
+            messages.append(
+                f"EVENT {event_id}: connection {source}-{target} {state}; "
+                f"{invalidated} planned route(s) affected"
+            )
+        return messages
 
     def find_path(
         self,
@@ -181,39 +314,60 @@ class World:
         return next(edge for edge in self.graph[source] if edge.target == target)
 
     def step(self) -> list[str]:
-        """Plan one collision-free simultaneous movement step for all assigned robots."""
+        """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
-        log = []
+        log = self._apply_dynamic_events()
         assignments = self.assign()
         candidates = []
 
         for robot in self.robots:
             objective = assignments.get(robot.id)
-            if not objective:
-                continue
-            if robot.position == objective.location:
+            if objective and robot.position == objective.location:
                 objective.complete = True
                 self.score += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
+                objective = None
+                if "scan" in robot.abilities:
+                    log.extend(self.scan(robot.id))
+
+            target_room = objective.location if objective else None
+            task_kind = "mission"
+            priority_reward = objective.reward if objective else 0.0
+            if objective is None and "scan" in robot.abilities:
+                scan_messages = self.scan(robot.id)
+                log.extend(scan_messages)
+                frontier = self._frontier_target(robot)
+                if frontier is not None:
+                    target_room, information_gain = frontier
+                    task_kind = "exploration"
+                    priority_reward = 0.25 * information_gain
+            if target_room is None or target_room == robot.position:
                 continue
-            baseline = self.find_path(robot.position, objective.location).path
+
+            baseline = self.find_path(robot.position, target_room).path
             if not baseline or len(baseline) < 2:
                 continue
             baseline_energy = sum(
                 self.edge(source, target).energy
                 for source, target in zip(baseline, baseline[1:])
             )
-            priority = objective.reward / max(baseline_energy, 1.0)
-            candidates.append(( -priority, robot.id, robot, objective, baseline))
+            priority = priority_reward / max(baseline_energy, 1.0)
+            candidates.append(
+                (-priority, robot.id, robot, objective, target_room, baseline, task_kind)
+            )
 
         candidates.sort(key=lambda item: (item[0], item[1]))
         occupancy = Counter(robot.position for robot in self.robots)
         reserved_destinations: set[str] = set()
         reserved_edges: set[tuple[str, str]] = set()
-        active_routes = [baseline for _, _, _, _, baseline in candidates]
+        active_routes = [baseline for _, _, _, _, _, baseline, _ in candidates]
         route_rooms = {room for route in active_routes for room in route[1:]}
-        mission_destinations = {objective.location for objective in assignments.values()}
-        moving_robot_ids = {robot.id for _, _, robot, _, _ in candidates}
+        mission_destinations = {target for _, _, _, _, target, _, _ in candidates}
+        moving_robot_ids = {robot.id for _, _, robot, _, _, _, _ in candidates}
+        self._last_planned_routes = {
+            robot.id: baseline
+            for _, _, robot, _, _, baseline, _ in candidates
+        }
 
         # Robots with no active assignment step aside when they occupy another
         # robot's planned route. This prevents completed objectives from
@@ -243,13 +397,14 @@ class World:
             occupancy[edge.target] += 1
             robot.position = edge.target
             robot.energy -= edge.energy
+            self.energy_consumed += edge.energy
             reserved_destinations.add(edge.target)
             reserved_edges.add(tuple(sorted((previous_position, edge.target))))
             self.coordination_metrics["yield_moves"] += 1
             self.discovered.add(edge.target)
             log.append(f"{robot.id}: yielded passage to {edge.target} (-{edge.energy:g} energy)")
 
-        for _, _, robot, objective, baseline in candidates:
+        for _, _, robot, objective, target_room, baseline, task_kind in candidates:
             occupied_by_others = {
                 room
                 for room, count in occupancy.items()
@@ -264,7 +419,7 @@ class World:
                 self.coordination_metrics["prevented_conflicts"] += 1
             route = self.find_path(
                 robot.position,
-                objective.location,
+                target_room,
                 forbidden_nodes=forbidden_nodes,
                 forbidden_edges=reserved_edges,
             ).path
@@ -300,13 +455,16 @@ class World:
             occupancy[edge.target] += 1
             robot.position = edge.target
             robot.energy -= edge.energy
+            self.energy_consumed += edge.energy
             self.discovered.add(robot.position)
             log.append(f"{robot.id} -> {robot.position} (-{edge.energy:g} energy)")
 
-            if robot.position == objective.location:
+            if objective is not None and robot.position == objective.location:
                 objective.complete = True
                 self.score += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
+            elif task_kind == "exploration":
+                log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
         return log
 
     def summary(self) -> str:

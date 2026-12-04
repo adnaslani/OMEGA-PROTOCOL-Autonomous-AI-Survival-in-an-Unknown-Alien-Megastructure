@@ -189,6 +189,14 @@ The simulation reports avoided conflicts, rerouted moves, blocked moves, and pas
 
 The live simulation currently uses prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. A separate full-route CBS implementation is available below for comparison; it is not yet the simulation's default movement controller.
 
+## Partial map knowledge and dynamic replanning
+
+The world can contain connections that robots have not discovered yet. Set initially_known to the rooms in the starting map and initially_known_edges to the connections visible at mission start. Navigation and task assignment use only known, open connections. A robot with the scan ability reveals adjacent unknown links and rooms; scanning costs scan_energy. Unassigned scouts select a reachable frontier by the number of unknown exits relative to travel cost, then move toward it and scan on arrival.
+
+The sample scenario starts with a partial map. At turn 3, event E1 closes connection D-F. World.step applies due events before assigning tasks, records any stored route that used the changed connection, clears cached navigation data, and plans again on the updated graph. The run currently ends with all three objectives completed and reports scans, newly discovered rooms, applied events, invalidated routes, and energy consumed.
+
+Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Event probabilities, damage, communication loss, and hostile behavior are not part of this implementation yet.
+
 ## Conflict-Based Search comparison
 
 The separate multi-agent planner in src/multi_agent.py implements Conflict-Based Search (CBS) and a fixed-priority space-time baseline. Both plan discrete one-room-per-turn routes with wait actions. CBS detects the earliest shared-room or opposite-direction passage conflict, branches by adding an agent-specific constraint, and replans only the constrained agent. It minimizes the sum of arrival times within the configured horizon. This planning model currently does not account for robot energy, risk, or different movement speeds. The solver returns its status, paths, arrival times, high-level expansions, low-level searches, expanded low-level states, and detected conflicts.
