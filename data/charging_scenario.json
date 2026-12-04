@@ -1,0 +1,19 @@
+{
+  "graph": {
+    "A": [{"target": "B", "cost": 1, "energy": 1}],
+    "B": [
+      {"target": "A", "cost": 1, "energy": 1},
+      {"target": "C", "cost": 1, "energy": 1}
+    ],
+    "C": [{"target": "B", "cost": 1, "energy": 1}]
+  },
+  "robots": [
+    {"id": "R1", "role": "Carrier", "position": "B", "energy": 1, "max_energy": 6, "abilities": ["carry"]}
+  ],
+  "objectives": [
+    {"id": "O1", "kind": "artifact", "location": "C", "reward": 10, "required_ability": "carry"}
+  ],
+  "charging_stations": [
+    {"room": "A", "rate": 3}
+  ]
+}

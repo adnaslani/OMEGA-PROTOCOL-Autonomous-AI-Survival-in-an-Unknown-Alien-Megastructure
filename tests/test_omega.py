@@ -176,6 +176,51 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.robots[0].energy, 3)
         self.assertEqual(world.energy_consumed, 1)
 
+    def test_scan_preserves_energy_needed_to_return_to_charger(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B", "energy": 1}],
+                "B": [
+                    {"target": "A", "energy": 1},
+                    {"target": "C", "energy": 1, "known": False},
+                ],
+                "C": [{"target": "B", "energy": 1, "known": False}],
+            },
+            "initially_known_edges": [["A", "B"]],
+            "robots": [{
+                "id": "R1", "role": "Scout", "position": "B", "energy": 2,
+                "max_energy": 2, "abilities": ["scan"],
+            }],
+            "objectives": [],
+            "scan_energy": 2,
+            "charging_stations": [{"room": "A", "rate": 1}],
+        })
+
+        events = world.scan("R1")
+
+        self.assertTrue(any("preserve return-to-charge energy" in event for event in events))
+        self.assertEqual(world.robots[0].energy, 2)
+        self.assertFalse(world.graph["B"][1].known)
+
+    def test_robot_returns_to_recharge_before_completing_energy_limited_task(self):
+        scenario_path = Path(__file__).resolve().parents[1] / "data" / "charging_scenario.json"
+        import json
+        with scenario_path.open(encoding="utf-8") as handle:
+            world = World(json.load(handle))
+
+        self.assertEqual(world.assign(), {})
+        events = []
+        for _ in range(8):
+            events.extend(world.step())
+            if all(objective.complete for objective in world.objectives):
+                break
+
+        self.assertTrue(all(objective.complete for objective in world.objectives))
+        self.assertEqual(world.robots[0].position, "C")
+        self.assertEqual(world.robots[0].energy, 4)
+        self.assertEqual(world.energy_recharged, 6)
+        self.assertTrue(any("returning to recharge at A" in event for event in events))
+
     def test_dynamic_door_closure_replans_around_old_route(self):
         world = make_world(
             {

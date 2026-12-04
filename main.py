@@ -43,7 +43,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"{world.event_metrics['applied']} applied,",
         f"{world.event_metrics['routes_invalidated']} planned routes invalidated",
     )
-    print(f"Energy consumed: {world.energy_consumed:g}")
+    print(
+        "Energy:",
+        f"{world.energy_consumed:g} consumed,",
+        f"{world.energy_recharged:g} recharged",
+    )
     print(
         "Hostile activity:",
         f"{world.hostile_metrics['pursuit_moves']} pursuit moves,",

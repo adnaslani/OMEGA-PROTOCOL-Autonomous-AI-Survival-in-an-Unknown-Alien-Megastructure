@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import Counter, deque
+import heapq
 import json
 import math
 from pathlib import Path
@@ -31,6 +32,11 @@ class Robot:
     energy: float
     abilities: list[str] = field(default_factory=list)
     health: float = 100.0
+    max_energy: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_energy is None:
+            self.max_energy = self.energy
 
 
 @dataclass
@@ -94,6 +100,10 @@ class World:
         self.robots = [Robot(**robot) for robot in data["robots"]]
         self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
+        self.charging_stations = {
+            station["room"]: float(station.get("rate", 4.0))
+            for station in data.get("charging_stations", [])
+        }
         for collection_name, collection in (
             ("robot", self.robots), ("hostile", self.hostiles), ("objective", self.objectives)
         ):
@@ -110,6 +120,12 @@ class World:
                 raise ValueError(f"robot {robot.id!r} energy must be finite and non-negative")
             if not math.isfinite(robot.health) or robot.health < 0:
                 raise ValueError(f"robot {robot.id!r} health must be finite and non-negative")
+            if (
+                robot.max_energy is None
+                or not math.isfinite(robot.max_energy)
+                or robot.max_energy < robot.energy
+            ):
+                raise ValueError(f"robot {robot.id!r} max_energy must be finite and at least its current energy")
         for hostile in self.hostiles:
             if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
                 raise ValueError(f"hostile {hostile.id!r} references an unknown room")
@@ -127,6 +143,11 @@ class World:
                 raise ValueError(f"objective {objective.id!r} is in an unknown room")
             if not math.isfinite(objective.reward):
                 raise ValueError(f"objective {objective.id!r} reward must be finite")
+        for room, rate in self.charging_stations.items():
+            if room not in room_names:
+                raise ValueError(f"charging station references unknown room {room!r}")
+            if not math.isfinite(rate) or rate <= 0:
+                raise ValueError("charging station rate must be finite and positive")
         self.turn = 0
         self.score = 0.0
         robot_starts = {robot.position for robot in self.robots}
@@ -146,6 +167,8 @@ class World:
         if not math.isfinite(self.scan_energy) or self.scan_energy < 0:
             raise ValueError("scan_energy must be finite and non-negative")
         self.energy_consumed = 0.0
+        self.energy_recharged = 0.0
+        self.recharge_metrics = {"turns": 0, "energy": 0.0}
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
         self._last_planned_routes: dict[str, list[str]] = {}
@@ -181,6 +204,13 @@ class World:
             return []
         if robot.energy < self.scan_energy:
             return [f"{robot.id}: not enough energy to scan"]
+        if self.charging_stations:
+            hostile_next_rooms = set(self._hostile_moves()[0].values())
+            danger_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
+            energy_to_charger = self._energy_routes_to_chargers(danger_rooms)[0]
+            return_reserve = energy_to_charger.get(robot.position, math.inf)
+            if robot.energy - self.scan_energy < return_reserve:
+                return [f"{robot.id}: scan skipped to preserve return-to-charge energy"]
 
         robot.energy -= self.scan_energy
         self.energy_consumed += self.scan_energy
@@ -205,12 +235,19 @@ class World:
         self.invalidate_navigation_cache()
         return messages
 
-    def _frontier_target(self, robot: Robot) -> tuple[str, int] | None:
+    def _frontier_target(
+        self,
+        robot: Robot,
+        forbidden_rooms: set[str] | None = None,
+        energy_to_charger: dict[str, float] | None = None,
+    ) -> tuple[str, int] | None:
         """Choose the reachable known room with the most unknown exits per travel cost."""
-        tree = dijkstra_tree(self.graph, robot.position)
+        tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=forbidden_rooms)
         self.search_metrics["expanded_nodes"] += tree.expanded_nodes
         self.search_metrics["frontier_pushes"] += tree.frontier_pushes
         self.search_metrics["calls"] += 1
+        if energy_to_charger is None:
+            energy_to_charger = self._energy_routes_to_chargers(forbidden_rooms)[0]
         candidates = []
         for room in sorted(self.discovered):
             unknown_count = sum(not edge.known for edge in self.graph.get(room, []))
@@ -224,6 +261,11 @@ class World:
                 for source, target in zip(route, route[1:])
             )
             if route_energy + self.scan_energy > robot.energy:
+                continue
+            return_energy = energy_to_charger.get(
+                room, math.inf if self.charging_stations else 0.0
+            )
+            if route_energy + self.scan_energy + return_energy > robot.energy:
                 continue
             route_cost = tree.distances[room]
             value = unknown_count / max(1.0, route_cost + route_energy)
@@ -300,6 +342,47 @@ class World:
             route.append(room)
             room = predecessor[room]
         return list(reversed(route))
+
+    def _energy_routes_to_chargers(
+        self, forbidden_rooms: set[str] | None = None
+    ) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
+        """Return minimum known-path energy, next hop, and charger for each room."""
+        blocked = forbidden_rooms or set()
+        reverse_graph: dict[str, list[tuple[str, float]]] = {room: [] for room in self.graph}
+        for source, edges in self.graph.items():
+            if source in blocked:
+                continue
+            for edge in edges:
+                if edge.open and edge.known and edge.target not in blocked:
+                    reverse_graph[edge.target].append((source, edge.energy))
+
+        distances: dict[str, float] = {}
+        next_hop: dict[str, str] = {}
+        charger_for: dict[str, str] = {}
+        frontier = []
+        for room in sorted(self.charging_stations):
+            if room in blocked:
+                continue
+            distances[room] = 0.0
+            next_hop[room] = room
+            charger_for[room] = room
+            heapq.heappush(frontier, (0.0, room, room))
+
+        while frontier:
+            distance, room, charger = heapq.heappop(frontier)
+            if distance > distances.get(room, math.inf):
+                continue
+            if charger != charger_for.get(room):
+                continue
+            for previous, edge_energy in reverse_graph[room]:
+                candidate = distance + edge_energy
+                current = distances.get(previous, math.inf)
+                if candidate < current:
+                    distances[previous] = candidate
+                    next_hop[previous] = room
+                    charger_for[previous] = charger
+                    heapq.heappush(frontier, (candidate, previous, charger))
+        return distances, next_hop, charger_for
 
     def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int]]:
         moves: dict[str, str] = {}
@@ -382,6 +465,8 @@ class World:
         strategy: str = "optimal",
         energy_weight: float = 0.5,
         route_cost_weight: float = 0.25,
+        _hostile_rooms: set[str] | None = None,
+        _energy_to_charger: dict[str, float] | None = None,
     ) -> dict[str, Objective]:
         """Assign unique objectives by maximum total reward-adjusted utility."""
         normalized_strategy = strategy.lower()
@@ -395,15 +480,18 @@ class World:
         ):
             raise ValueError("assignment penalty weights must be finite and non-negative")
         objectives = [objective for objective in self.objectives if not objective.complete]
-        hostile_next_rooms = self._hostile_moves()[1]
-        hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
+        if _hostile_rooms is None:
+            hostile_next_rooms = self._hostile_moves()[1]
+            _hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
+        if _energy_to_charger is None:
+            _energy_to_charger = self._energy_routes_to_chargers(_hostile_rooms)[0]
         trees = {}
         utilities = {}
         active_robots = [robot for robot in self.robots if robot.health > 0]
         for robot in active_robots:
             tree = trees.get(robot.position)
             if tree is None:
-                tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=hostile_rooms)
+                tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=_hostile_rooms)
                 trees[robot.position] = tree
                 self.search_metrics["expanded_nodes"] += tree.expanded_nodes
                 self.search_metrics["frontier_pushes"] += tree.frontier_pushes
@@ -420,10 +508,18 @@ class World:
                 )
                 if travel_energy > robot.energy:
                     continue
+                return_energy = _energy_to_charger.get(
+                    objective.location, math.inf if self.charging_stations else 0.0
+                )
+                if self.charging_stations and (
+                    not math.isfinite(return_energy)
+                    or travel_energy + return_energy > robot.energy
+                ):
+                    continue
                 route_cost = tree.distances[objective.location]
                 utilities[(robot.id, objective.id)] = (
                     objective.reward
-                    - energy_weight * travel_energy
+                    - energy_weight * (travel_energy + return_energy)
                     - route_cost_weight * route_cost
                 )
 
@@ -454,7 +550,11 @@ class World:
         log = self._apply_dynamic_events()
         hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices = self._hostile_moves()
         hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
-        assignments = self.assign()
+        energy_to_charger, energy_next_hop, _ = self._energy_routes_to_chargers(hostile_rooms)
+        assignments = self.assign(
+            _hostile_rooms=hostile_rooms,
+            _energy_to_charger=energy_to_charger,
+        )
         candidates = []
 
         for robot in self.robots:
@@ -472,11 +572,43 @@ class World:
             target_room = objective.location if objective else None
             task_kind = "mission"
             priority_reward = objective.reward if objective else 0.0
-            if objective is None and "scan" in robot.abilities:
-                scan_messages = self.scan(robot.id)
-                log.extend(scan_messages)
-                frontier = self._frontier_target(robot)
-                if frontier is not None:
+            if objective is None:
+                if robot.position in self.charging_stations and robot.energy < robot.max_energy:
+                    charged = min(
+                        self.charging_stations[robot.position],
+                        robot.max_energy - robot.energy,
+                    )
+                    robot.energy += charged
+                    self.energy_recharged += charged
+                    self.recharge_metrics["turns"] += 1
+                    self.recharge_metrics["energy"] += charged
+                    log.append(
+                        f"{robot.id}: recharged {charged:g} energy at {robot.position} "
+                        f"({robot.energy:g}/{robot.max_energy:g})"
+                    )
+                    continue
+
+                frontier = None
+                if "scan" in robot.abilities:
+                    log.extend(self.scan(robot.id))
+                    frontier = self._frontier_target(robot, hostile_rooms, energy_to_charger)
+
+                return_energy = energy_to_charger.get(robot.position, math.inf)
+                needs_recharge = (
+                    bool(self.charging_stations)
+                    and robot.energy < robot.max_energy
+                    and (frontier is None or robot.energy <= return_energy + self.scan_energy)
+                )
+                if (
+                    needs_recharge
+                    and return_energy <= robot.energy
+                    and robot.position in energy_next_hop
+                    and energy_next_hop[robot.position] != robot.position
+                ):
+                    target_room = energy_next_hop[robot.position]
+                    task_kind = "recharge"
+                    priority_reward = math.inf
+                elif frontier is not None:
                     target_room, information_gain = frontier
                     task_kind = "exploration"
                     priority_reward = 0.25 * information_gain
@@ -528,6 +660,11 @@ class World:
                 if edge.target in mission_destinations or edge.target in reserved_destinations:
                     continue
                 if edge_key in reserved_edges or robot.energy < edge.energy:
+                    continue
+                if self.charging_stations and (
+                    robot.energy - edge.energy
+                    < energy_to_charger.get(edge.target, math.inf)
+                ):
                     continue
                 alternatives.append((edge.cost + edge.risk, edge.energy, edge.target, edge))
             if not alternatives:
@@ -585,6 +722,13 @@ class World:
                 continue
 
             edge = self.edge(route[0], route[1])
+            if self.charging_stations and (
+                robot.energy - edge.energy
+                < energy_to_charger.get(edge.target, math.inf)
+            ):
+                self.coordination_metrics["blocked_moves"] += 1
+                log.append(f"{robot.id}: move would consume its return-to-charge reserve")
+                continue
             if len(baseline) > 1 and route[1] != baseline[1]:
                 self.coordination_metrics["rerouted_moves"] += 1
                 log.append(f"{robot.id}: rerouted around traffic")
@@ -608,6 +752,8 @@ class World:
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
             elif task_kind == "exploration":
                 log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
+            elif task_kind == "recharge":
+                log.append(f"{robot.id}: returning to recharge at {target_room}")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
         for hostile in self.hostiles:

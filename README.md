@@ -165,7 +165,7 @@ World.assign builds feasible robot/objective pairs using one Dijkstra shortest-p
 
     reward - energy_weight * route_energy - route_cost_weight * weighted_route_cost
 
-The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
+The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. When charging stations are configured, task feasibility and utility also account for the minimum energy needed to return from the objective to a known, reachable station. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
 
 Run the assignment benchmark:
 
@@ -173,7 +173,17 @@ Run the assignment benchmark:
 
 It measures small, medium, large, and extreme robot/objective counts and writes results to benchmarks/results/task_allocation.csv. The seeded utility matrix includes a constructed contention case where greedy takes utility 100 and leaves a specialist with utility 1, while Hungarian assigns utilities 99 and 98 for a team total of 197. Private objectives for the remaining robots keep the assignment workload scalable. In the recorded run, total utility was 161 versus 257 (small), 549 versus 645 (medium), 1,496 versus 1,592 (large), and 5,565 versus 5,661 (extreme), greedy versus Hungarian. On the extreme 100-robot/2,000-objective matrix, Hungarian took about 191 ms versus 46 ms for greedy. These scores come from a deliberately constructed synthetic matrix, not a full mission simulation. The experiment checks that the optimal result is never worse than greedy on the same matrix. It measures the assignment solver separately from route discovery; World.assign also performs the per-robot Dijkstra searches needed to build feasible candidates.
 
-For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. The current utility model does not yet include deadlines, cargo capacity, equipment allocation, or future energy recovery.
+For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. The utility model does not yet include deadlines, cargo capacity, or equipment allocation.
+
+## Energy reserve and recharging
+
+Robots may set `max_energy` above their starting `energy`; if omitted, capacity defaults to the starting level. Add `charging_stations` entries with a room and a per-turn `rate`. When stations are configured, task assignment requires enough energy for the selected route and a minimum-energy return route to a known, reachable station. Exploration and scanning use the same return reserve. Robots that cannot safely continue head toward a station and recharge there, up to their capacity. Movement coordination also checks that a detour preserves the return reserve. Scenarios without charging stations retain the basic energy-feasibility behavior.
+
+Run the recharge example with:
+
+    python main.py data/charging_scenario.json
+
+This example forces the carrier to return to station A, recharge, and then complete the objective at C. The simulation reports energy spent and restored. Charging currently applies to battery energy; cargo capacity and equipment allocation remain future work.
 
 The synthetic assignment benchmark isolates solver scale and a known greedy failure case. For a map-derived comparison that includes route discovery, run:
 
