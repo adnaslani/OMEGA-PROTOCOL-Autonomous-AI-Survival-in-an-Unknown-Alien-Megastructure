@@ -161,11 +161,11 @@ For a graph with V rooms and E traversable connections, Dijkstra with a binary h
 
 ## Objective assignment and resource-aware optimization
 
-World.assign builds feasible robot/objective pairs using one Dijkstra shortest-path tree per distinct robot starting room. A pair is infeasible if the robot lacks the required ability, no known route exists, or route energy exceeds its current energy. Its utility is:
+World.assign builds feasible robot/objective pairs using one Dijkstra shortest-path tree per distinct robot starting room. A pair is infeasible if the robot lacks the required ability, no known route exists, or its current energy cannot cover the route and required return reserve. Its utility is:
 
-    reward - energy_weight * route_energy - route_cost_weight * weighted_route_cost
+    reward - energy_weight * (outbound_energy + return_energy) - route_cost_weight * weighted_route_cost
 
-The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. When charging stations are configured, task feasibility and utility also account for the minimum energy needed to return from the objective to a known, reachable station. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
+The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. `return_energy` is the minimum energy needed to reach a known, reachable charging station; it is zero when the scenario has no stations. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. Unassigned objectives receive a diagnostic: the simulation distinguishes permanently impossible goals from goals waiting for energy, map discovery, or another assignment. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
 
 Run the assignment benchmark:
 

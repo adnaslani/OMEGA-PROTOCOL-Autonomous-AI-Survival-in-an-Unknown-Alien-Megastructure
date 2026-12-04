@@ -27,11 +27,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         if events:
             print(f"\nTurn {world.turn}")
             print("\n".join("  " + event for event in events))
-        if all(objective.complete for objective in world.objectives):
+        if all(
+            objective.complete
+            or world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
+            for objective in world.objectives
+        ):
             break
 
     print("\nFinal state")
     print(world.summary())
+    unresolved = [objective for objective in world.objectives if not objective.complete]
+    if unresolved:
+        print("Unresolved objectives:")
+        for objective in unresolved:
+            diagnostic = world.objective_diagnostics.get(
+                objective.id,
+                {"status": "waiting", "reason": "no assignment diagnosis available"},
+            )
+            print(f"  {objective.id}: {diagnostic['status']} - {diagnostic['reason']}")
     print("Discovered rooms:", ", ".join(sorted(world.discovered)))
     print(
         "Exploration:",

@@ -221,6 +221,42 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.energy_recharged, 6)
         self.assertTrue(any("returning to recharge at A" in event for event in events))
 
+    def test_objective_exceeding_full_battery_capacity_is_reported_impossible(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B", "energy": 2}],
+                "B": [{"target": "A", "energy": 2}],
+            },
+            "robots": [{
+                "id": "R1", "role": "Carrier", "position": "A",
+                "energy": 2, "max_energy": 2, "abilities": ["carry"],
+            }],
+            "objectives": [{
+                "id": "O1", "kind": "artifact", "location": "B",
+                "reward": 10, "required_ability": "carry",
+            }],
+            "charging_stations": [{"room": "A", "rate": 1}],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.objective_diagnostics["O1"]["status"], "impossible")
+        self.assertIn("above every capable robot's battery capacity", world.objective_diagnostics["O1"]["reason"])
+        self.assertTrue(any("OBJECTIVE O1 impossible" in event for event in events))
+
+    def test_objective_without_an_active_robot_with_required_ability_is_impossible(self):
+        world = make_world(
+            {"A": []},
+            robots=[{"id": "R1", "role": "Scout", "position": "A", "energy": 2, "abilities": ["scan"]}],
+            objectives=[{"id": "O1", "kind": "artifact", "location": "A", "reward": 5, "required_ability": "carry"}],
+        )
+
+        events = world.step()
+
+        self.assertEqual(world.objective_diagnostics["O1"]["status"], "impossible")
+        self.assertIn("no active robot", world.objective_diagnostics["O1"]["reason"])
+        self.assertTrue(any("OBJECTIVE O1 impossible" in event for event in events))
+
     def test_dynamic_door_closure_replans_around_old_route(self):
         world = make_world(
             {

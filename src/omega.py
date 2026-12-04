@@ -7,6 +7,7 @@ from collections import Counter, deque
 import heapq
 import json
 import math
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,7 @@ class World:
         self.robots = [Robot(**robot) for robot in data["robots"]]
         self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
+        self.objective_diagnostics: dict[str, dict[str, str]] = {}
         self.charging_stations = {
             station["room"]: float(station.get("rate", 4.0))
             for station in data.get("charging_stations", [])
@@ -188,6 +190,7 @@ class World:
             "total_utility": 0.0,
             "assigned_robots": 0,
         }
+        self._reported_objective_diagnostics: dict[str, dict[str, str]] = {}
         self._heuristic_scale_cache: dict[float, float] = {}
 
     @staticmethod
@@ -384,6 +387,25 @@ class World:
                     heapq.heappush(frontier, (candidate, previous, charger))
         return distances, next_hop, charger_for
 
+    def _minimum_energy_path(self, start: str, goal: str) -> float:
+        """Return minimum energy over currently known, open connections."""
+        distances = {start: 0.0}
+        frontier = [(0.0, start)]
+        while frontier:
+            energy, room = heapq.heappop(frontier)
+            if energy > distances.get(room, math.inf):
+                continue
+            if room == goal:
+                return energy
+            for edge in self.graph.get(room, []):
+                if not edge.open or not edge.known:
+                    continue
+                candidate = energy + edge.energy
+                if candidate < distances.get(edge.target, math.inf):
+                    distances[edge.target] = candidate
+                    heapq.heappush(frontier, (candidate, edge.target))
+        return math.inf
+
     def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int]]:
         moves: dict[str, str] = {}
         pursuit_rooms: set[str] = set()
@@ -488,6 +510,8 @@ class World:
         trees = {}
         utilities = {}
         active_robots = [robot for robot in self.robots if robot.health > 0]
+        compatible_robots: dict[str, list[Robot]] = defaultdict(list)
+        rejection_reasons: dict[str, list[str]] = defaultdict(list)
         for robot in active_robots:
             tree = trees.get(robot.position)
             if tree is None:
@@ -499,22 +523,40 @@ class World:
             for objective in objectives:
                 if objective.required_ability and objective.required_ability not in robot.abilities:
                     continue
+                compatible_robots[objective.id].append(robot)
                 route = tree.path_to(objective.location)
                 if route is None:
+                    rejection_reasons[objective.id].append("no currently known safe route")
                     continue
                 travel_energy = sum(
                     self.edge(source, target).energy
                     for source, target in zip(route, route[1:])
                 )
-                if travel_energy > robot.energy:
-                    continue
                 return_energy = _energy_to_charger.get(
                     objective.location, math.inf if self.charging_stations else 0.0
                 )
-                if self.charging_stations and (
-                    not math.isfinite(return_energy)
-                    or travel_energy + return_energy > robot.energy
-                ):
+                if self.charging_stations and not math.isfinite(return_energy):
+                    rejection_reasons[objective.id].append(
+                        f"{robot.id} has no known return route to a charging station"
+                    )
+                    continue
+                required_energy = travel_energy + return_energy
+                if required_energy > robot.energy:
+                    if self.charging_stations and required_energy > robot.max_energy:
+                        rejection_reasons[objective.id].append(
+                            f"round trip needs {required_energy:g} energy; "
+                            f"{robot.id} capacity is {robot.max_energy:g}"
+                        )
+                    elif self.charging_stations:
+                        rejection_reasons[objective.id].append(
+                            f"{robot.id} needs {required_energy:g} energy for the round trip; "
+                            f"current charge is {robot.energy:g}"
+                        )
+                    else:
+                        rejection_reasons[objective.id].append(
+                            f"{robot.id} needs {required_energy:g} energy; "
+                            f"current charge is {robot.energy:g} and no charging station is configured"
+                        )
                     continue
                 route_cost = tree.distances[objective.location]
                 utilities[(robot.id, objective.id)] = (
@@ -536,10 +578,79 @@ class World:
             "total_utility": result.total_utility,
             "assigned_robots": result.matched_robots,
         }
-        return {
+        assignments = {
             robot_id: objective_by_id[objective_id]
             for robot_id, objective_id in result.assignments.items()
         }
+        assigned_objective_ids = {objective.id for objective in assignments.values()}
+        self.objective_diagnostics = {}
+        for robot_id, objective in assignments.items():
+            self.objective_diagnostics[objective.id] = {
+                "status": "assigned",
+                "reason": f"assigned to {robot_id}",
+            }
+        map_complete = all(edge.known for edges in self.graph.values() for edge in edges)
+        future_open_event = any(
+            event.get("type") == "open_edge"
+            and event.get("id", f"event-{index + 1}") not in self._applied_event_ids
+            for index, event in enumerate(self.dynamic_events)
+        )
+        for objective in objectives:
+            if objective.id in assigned_objective_ids:
+                continue
+            compatible = compatible_robots[objective.id]
+            if not compatible:
+                self.objective_diagnostics[objective.id] = {
+                    "status": "impossible",
+                    "reason": "no active robot has the required ability",
+                }
+                continue
+            if any(pair[1] == objective.id for pair in utilities):
+                self.objective_diagnostics[objective.id] = {
+                    "status": "not_selected",
+                    "reason": "feasible, but left unassigned by the utility optimizer",
+                }
+                continue
+
+            reasons = rejection_reasons[objective.id]
+            reason = reasons[0] if reasons else "no feasible robot-objective pair was found"
+            permanent = False
+            if map_complete and not future_open_event and not self.hostiles:
+                if all("no currently known safe route" in item for item in reasons):
+                    permanent = True
+                    reason = "no route exists in the fully known map"
+                elif not self.charging_stations and reasons and all(
+                    "current charge is" in item for item in reasons
+                ):
+                    permanent = True
+                    reason = "available robot energy is insufficient and no charger is configured"
+                elif self.charging_stations and all(
+                    robot.position in self.charging_stations
+                    and robot.energy >= robot.max_energy
+                    for robot in compatible
+                ):
+                    return_energy = self._energy_routes_to_chargers()[0].get(
+                        objective.location, math.inf
+                    )
+                    best_station_round_trip = min(
+                        (
+                            self._minimum_energy_path(station, objective.location) + return_energy
+                            for station in self.charging_stations
+                        ),
+                        default=math.inf,
+                    )
+                    if all(robot.max_energy < best_station_round_trip for robot in compatible):
+                        permanent = True
+                        reason = (
+                            f"minimum estimated station round trip is {best_station_round_trip:g} "
+                            "energy, above every capable robot's battery capacity"
+                        )
+
+            self.objective_diagnostics[objective.id] = {
+                "status": "impossible" if permanent else "waiting",
+                "reason": reason,
+            }
+        return assignments
 
     def edge(self, source: str, target: str) -> Edge:
         return next(edge for edge in self.graph[source] if edge.target == target)
@@ -555,6 +666,15 @@ class World:
             _hostile_rooms=hostile_rooms,
             _energy_to_charger=energy_to_charger,
         )
+        for objective_id, diagnostic in self.objective_diagnostics.items():
+            if (
+                diagnostic["status"] != "assigned"
+                and self._reported_objective_diagnostics.get(objective_id) != diagnostic
+            ):
+                log.append(
+                    f"OBJECTIVE {objective_id} {diagnostic['status']}: {diagnostic['reason']}"
+                )
+        self._reported_objective_diagnostics = dict(self.objective_diagnostics)
         candidates = []
 
         for robot in self.robots:
