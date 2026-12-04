@@ -175,6 +175,12 @@ It measures small, medium, large, and extreme robot/objective counts and writes 
 
 For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. The current utility model does not yet include deadlines, cargo capacity, equipment allocation, or future energy recovery.
 
+The synthetic assignment benchmark isolates solver scale and a known greedy failure case. For a map-derived comparison that includes route discovery, run:
+
+    python benchmarks/graph_task_allocation_benchmark.py
+
+This generates connected weighted graphs, robot ability sets, energy budgets, objective locations, and rewards, then compares World.assign(strategy="greedy") with the optimal strategy. The default run uses the 100-room and 1,000-room datasets. Add --datasets large to include 10,000 rooms, 40,000 links, 25 robots, and 250 objectives; this run is slower because it computes a Dijkstra tree for each robot. Results include feasible candidate pairs, assignments, utility, total assignment runtime, and peak memory in benchmarks/results/graph_task_allocation.csv. The 100,000-room map is intentionally omitted from the default because route discovery for 100 robots can be expensive; use it as a separately bounded experiment if the available computer has enough time and memory.
+
 ## Multi-robot movement coordination
 
 Each simulation turn assigns objectives, then orders proposed moves by reward per baseline route-energy with robot ID as a deterministic tie-break. The prioritized planner reserves destination rooms and undirected passages for the turn. It replans lower-priority routes around occupied rooms and reservations, allowing safe detours while preventing two robots from entering the same room or traversing the same passage in opposite directions. Idle robots yield to an active mission when they occupy its planned route and can move to a safe neighboring room. A move is only accepted if the full conflict-free route fits the robot's remaining energy. Robots already at their assigned objective complete it without moving.
