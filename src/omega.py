@@ -3,8 +3,7 @@ from __future__ import annotations
 """Small, dependency-free OMEGA PROTOCOL simulation starter."""
 
 from dataclasses import dataclass, field
-from collections import Counter
-from collections import deque
+from collections import Counter, deque
 import json
 import math
 from pathlib import Path
@@ -57,6 +56,22 @@ class Objective:
 
 class World:
     def __init__(self, data: dict[str, Any]):
+        if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
+            raise ValueError("scenario must contain a graph object")
+        for room, edges in data["graph"].items():
+            if not isinstance(room, str) or not room:
+                raise ValueError("room names must be non-empty strings")
+            if not isinstance(edges, list):
+                raise ValueError(f"connections for room {room!r} must be a list")
+            for edge in edges:
+                if not isinstance(edge, dict):
+                    raise ValueError(f"connections for room {room!r} must be objects")
+                if edge.get("target") not in data["graph"]:
+                    raise ValueError(f"connection from {room!r} points to an unknown room")
+                for field_name in ("cost", "energy", "risk"):
+                    value = edge.get(field_name, {"cost": 1.0, "energy": 1.0, "risk": 0.0}[field_name])
+                    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                        raise ValueError(f"edge {field_name} must be finite and non-negative")
         self.graph: dict[str, list[Edge]] = {
             room: [Edge(**edge) for edge in edges]
             for room, edges in data["graph"].items()
@@ -70,9 +85,48 @@ class World:
         self.coordinates: dict[str, tuple[float, float]] = {
             room: tuple(point) for room, point in data.get("coordinates", {}).items()
         }
+        for room, point in self.coordinates.items():
+            if room not in self.graph or len(point) != 2 or any(
+                not isinstance(value, (int, float)) or not math.isfinite(value)
+                for value in point
+            ):
+                raise ValueError(f"coordinates for {room!r} must be a finite 2D point")
         self.robots = [Robot(**robot) for robot in data["robots"]]
         self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
+        for collection_name, collection in (
+            ("robot", self.robots), ("hostile", self.hostiles), ("objective", self.objectives)
+        ):
+            identifiers = [item.id for item in collection]
+            if any(not isinstance(identifier, str) or not identifier for identifier in identifiers):
+                raise ValueError(f"{collection_name} IDs must be non-empty strings")
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(f"{collection_name} IDs must be unique")
+        room_names = set(self.graph)
+        for robot in self.robots:
+            if robot.position not in room_names:
+                raise ValueError(f"robot {robot.id!r} starts in an unknown room")
+            if not math.isfinite(robot.energy) or robot.energy < 0:
+                raise ValueError(f"robot {robot.id!r} energy must be finite and non-negative")
+            if not math.isfinite(robot.health) or robot.health < 0:
+                raise ValueError(f"robot {robot.id!r} health must be finite and non-negative")
+        for hostile in self.hostiles:
+            if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
+                raise ValueError(f"hostile {hostile.id!r} references an unknown room")
+            if (
+                not isinstance(hostile.detection_range, int)
+                or not isinstance(hostile.attack_range, int)
+                or hostile.detection_range < 0
+                or hostile.attack_range < 0
+            ):
+                raise ValueError(f"hostile {hostile.id!r} ranges must be non-negative")
+            if not math.isfinite(hostile.damage) or hostile.damage < 0:
+                raise ValueError(f"hostile {hostile.id!r} damage must be finite and non-negative")
+        for objective in self.objectives:
+            if objective.location not in room_names:
+                raise ValueError(f"objective {objective.id!r} is in an unknown room")
+            if not math.isfinite(objective.reward):
+                raise ValueError(f"objective {objective.id!r} reward must be finite")
         self.turn = 0
         self.score = 0.0
         robot_starts = {robot.position for robot in self.robots}
@@ -89,6 +143,8 @@ class World:
             | visible_endpoints
         )
         self.scan_energy = float(data.get("scan_energy", 1.0))
+        if not math.isfinite(self.scan_energy) or self.scan_energy < 0:
+            raise ValueError("scan_energy must be finite and non-negative")
         self.energy_consumed = 0.0
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
@@ -146,6 +202,7 @@ class World:
                 messages.append(f"{robot.id}: discovered room {edge.target} from {robot.position}")
             else:
                 messages.append(f"{robot.id}: mapped connection {robot.position}-{edge.target}")
+        self.invalidate_navigation_cache()
         return messages
 
     def _frontier_target(self, robot: Robot) -> tuple[str, int] | None:
@@ -219,45 +276,52 @@ class World:
             )
         return messages
 
-    def _true_path(self, start: str, goal: str) -> list[str] | None:
-        """Find a shortest path over the hostile machines' full map knowledge."""
+    def _true_search(self, start: str) -> tuple[dict[str, int], dict[str, str | None]]:
+        """Build shortest-hop paths over the hostile machines' complete map."""
         queue = deque([start])
         predecessor: dict[str, str | None] = {start: None}
+        distance = {start: 0}
         while queue:
             room = queue.popleft()
-            if room == goal:
-                route = []
-                while room is not None:
-                    route.append(room)
-                    room = predecessor[room]
-                return list(reversed(route))
             for edge in self.graph.get(room, []):
                 if edge.open and edge.target not in predecessor:
                     predecessor[edge.target] = room
+                    distance[edge.target] = distance[room] + 1
                     queue.append(edge.target)
-        return None
+        return distance, predecessor
 
-    def _room_distance(self, start: str, goal: str) -> int | None:
-        route = self._true_path(start, goal)
-        return len(route) - 1 if route else None
+    @staticmethod
+    def _reconstruct_true_path(goal: str, predecessor: dict[str, str | None]) -> list[str] | None:
+        if goal not in predecessor:
+            return None
+        route = []
+        room: str | None = goal
+        while room is not None:
+            route.append(room)
+            room = predecessor[room]
+        return list(reversed(route))
 
-    def _hostile_moves(self) -> tuple[dict[str, str], set[str]]:
+    def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int]]:
         moves: dict[str, str] = {}
         pursuit_rooms: set[str] = set()
+        pursuing_ids: set[str] = set()
+        next_patrol_indices: dict[str, int] = {}
         for hostile in self.hostiles:
+            distances, predecessors = self._true_search(hostile.position)
             targets = []
             for robot in self.robots:
                 if robot.health <= 0:
                     continue
-                distance = self._room_distance(hostile.position, robot.position)
+                distance = distances.get(robot.position)
                 if distance is not None and distance <= hostile.detection_range:
                     targets.append((distance, robot.id, robot.position))
             target_room = min(targets)[2] if targets else None
             if target_room is not None:
-                route = self._true_path(hostile.position, target_room)
+                route = self._reconstruct_true_path(target_room, predecessors)
                 if route and len(route) > 1:
                     moves[hostile.id] = route[1]
                     pursuit_rooms.add(route[1])
+                    pursuing_ids.add(hostile.id)
                 else:
                     moves[hostile.id] = hostile.position
             elif hostile.patrol:
@@ -265,11 +329,12 @@ class World:
                 if hostile.position == hostile.patrol[patrol_index % len(hostile.patrol)]:
                     patrol_index = (patrol_index + 1) % len(hostile.patrol)
                 waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
-                route = self._true_path(hostile.position, waypoint)
+                next_patrol_indices[hostile.id] = patrol_index
+                route = self._reconstruct_true_path(waypoint, predecessors)
                 moves[hostile.id] = route[1] if route and len(route) > 1 else hostile.position
             else:
                 moves[hostile.id] = hostile.position
-        return moves, pursuit_rooms
+        return moves, pursuit_rooms, pursuing_ids, next_patrol_indices
 
     def find_path(
         self,
@@ -387,16 +452,7 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
-        hostile_moves, hostile_next_rooms = self._hostile_moves()
-        pursuing_ids = {
-            hostile.id for hostile in self.hostiles
-            if any(
-                robot.health > 0
-                and (distance := self._room_distance(hostile.position, robot.position)) is not None
-                and distance <= hostile.detection_range
-                for robot in self.robots
-            )
-        }
+        hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices = self._hostile_moves()
         hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
         assignments = self.assign()
         candidates = []
@@ -466,6 +522,8 @@ class World:
                     continue
                 edge_key = tuple(sorted((robot.position, edge.target)))
                 if occupancy[edge.target] or edge.target in route_rooms:
+                    continue
+                if edge.target in hostile_rooms:
                     continue
                 if edge.target in mission_destinations or edge.target in reserved_destinations:
                     continue
@@ -560,15 +618,15 @@ class World:
                     pursuing = hostile.id in pursuing_ids
                     metric = "pursuit_moves" if pursuing else "patrol_moves"
                     self.hostile_metrics[metric] += 1
-                    if not pursuing and hostile.patrol:
-                        if next_room == hostile.patrol[hostile.patrol_index % len(hostile.patrol)]:
-                            hostile.patrol_index = (hostile.patrol_index + 1) % len(hostile.patrol)
                     log.append(f"HOSTILE {hostile.id} moved to {next_room}")
+                if hostile.id not in pursuing_ids and hostile.patrol:
+                    hostile.patrol_index = patrol_indices.get(hostile.id, hostile.patrol_index)
         for hostile in self.hostiles:
+            distances, _ = self._true_search(hostile.position)
             for robot in self.robots:
                 if robot.health <= 0:
                     continue
-                distance = self._room_distance(hostile.position, robot.position)
+                distance = distances.get(robot.position)
                 if distance is not None and distance <= hostile.attack_range:
                     robot.health = max(0.0, robot.health - hostile.damage)
                     self.hostile_metrics["attacks"] += 1

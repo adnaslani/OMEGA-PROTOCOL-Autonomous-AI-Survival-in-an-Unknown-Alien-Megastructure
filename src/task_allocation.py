@@ -17,8 +17,15 @@ def _validate_inputs(robot_ids, objective_ids, utilities):
         raise ValueError("robot IDs must be unique")
     if len(set(objective_ids)) != len(objective_ids):
         raise ValueError("objective IDs must be unique")
+    robot_set = set(robot_ids)
+    objective_set = set(objective_ids)
     for pair, utility in utilities.items():
-        if not math.isfinite(utility):
+        if not isinstance(pair, tuple) or len(pair) != 2:
+            raise ValueError("utility keys must be (robot_id, objective_id) pairs")
+        robot_id, objective_id = pair
+        if robot_id not in robot_set or objective_id not in objective_set:
+            raise ValueError(f"utility refers to an unknown robot or objective: {pair!r}")
+        if not isinstance(utility, (int, float)) or not math.isfinite(utility):
             raise ValueError(f"utility for {pair!r} must be finite")
 
 
