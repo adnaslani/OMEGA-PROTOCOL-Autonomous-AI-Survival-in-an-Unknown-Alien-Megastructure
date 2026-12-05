@@ -147,7 +147,7 @@ Run the deterministic benchmark from the project directory:
 
     python benchmarks/navigation_benchmark.py
 
-The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search.
+The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, the percentage change in expanded nodes versus Dijkstra, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search. Negative search-space reduction means the measured algorithm expanded more nodes than Dijkstra.
 
 To include the 100,000-room target, run:
 
@@ -230,6 +230,16 @@ To demonstrate exploration on a fresh generated map, run:
 The demo starts with one scout and no known connections in a seeded 100-room map. It prints mapping progress every ten turns and the final room/link coverage. Choose a different deterministic map with `--seed 123` or compare the nearest-frontier baseline with `--strategy nearest`.
 
 Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Probabilistic events and communication loss are not implemented.
+
+## Irreversible action evaluation
+
+`src/decision_planning.py` evaluates permanent actions before execution. An action can open or close existing connections and has a room, required ability, energy cost, and immediate reward. The evaluator estimates the robot's travel and action cost, then compares the best current objective-assignment utility with utility after moving the robot, deducting that cost, and applying the action's effects to a cloned world. If charging stations exist, it rejects actions that leave the robot without enough energy to reach one. It recommends the action only when its immediate value plus the projected change in remaining mission utility is positive. The live simulation does not execute these actions automatically; the evaluation is a decision aid and keeps the original world unchanged.
+
+Run the irreversible-action example with:
+
+    python benchmarks/irreversible_decision_demo.py
+
+The example contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
 
 ## Hostile machine behavior
 

@@ -1,0 +1,62 @@
+{
+  "initially_known": ["A", "B", "C", "D"],
+  "initially_known_edges": [["A", "B"], ["B", "C"], ["C", "D"], ["A", "D"]],
+  "graph": {
+    "A": [
+      {"target": "B", "cost": 1, "energy": 1},
+      {"target": "D", "cost": 6, "energy": 1}
+    ],
+    "B": [
+      {"target": "A", "cost": 1, "energy": 1},
+      {"target": "C", "cost": 1, "energy": 1, "open": false}
+    ],
+    "C": [
+      {"target": "B", "cost": 1, "energy": 1, "open": false},
+      {"target": "D", "cost": 1, "energy": 1}
+    ],
+    "D": [
+      {"target": "C", "cost": 1, "energy": 1},
+      {"target": "A", "cost": 6, "energy": 1}
+    ]
+  },
+  "robots": [
+    {
+      "id": "R1",
+      "role": "Engineer",
+      "position": "A",
+      "energy": 20,
+      "abilities": ["repair", "hack"]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "O1",
+      "kind": "repair",
+      "location": "D",
+      "reward": 25,
+      "required_ability": "repair"
+    }
+  ],
+  "irreversible_actions": [
+    {
+      "id": "open_service_route",
+      "robot_id": "R1",
+      "room": "A",
+      "required_ability": "hack",
+      "reward": 2,
+      "energy_cost": 1,
+      "open_edges": [["B", "C"]],
+      "close_edges": []
+    },
+    {
+      "id": "seal_old_route",
+      "robot_id": "R1",
+      "room": "A",
+      "required_ability": "hack",
+      "reward": 10,
+      "energy_cost": 0,
+      "open_edges": [],
+      "close_edges": [["A", "D"]]
+    }
+  ]
+}

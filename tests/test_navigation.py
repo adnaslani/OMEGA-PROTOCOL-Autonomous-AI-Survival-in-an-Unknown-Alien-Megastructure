@@ -1,5 +1,6 @@
 import unittest
 
+from benchmarks.navigation_benchmark import search_space_reduction_percent
 from src.navigation import search
 from src.omega import World
 
@@ -14,6 +15,10 @@ class Edge:
 
 
 class SearchAlgorithmTests(unittest.TestCase):
+    def test_search_space_reduction_percentage_allows_regressions(self):
+        self.assertEqual(search_space_reduction_percent(100, 75), 25.0)
+        self.assertEqual(search_space_reduction_percent(100, 120), -20.0)
+
     def test_astar_matches_dijkstra_and_expands_no_more_nodes(self):
         graph = {
             "A": [Edge("B", 1), Edge("C", 1)],

@@ -97,6 +97,14 @@ def measured_search(graph, coordinates, start, goal, algorithm, repeats, risk_we
         "peak_bytes": peak,
     }
 
+
+def search_space_reduction_percent(reference_expansions: int, measured_expansions: int) -> float:
+    """Return relative expansion reduction; negative values mean more work."""
+    if reference_expansions <= 0 or measured_expansions < 0:
+        raise ValueError("expansion counts must be non-negative and the reference must be positive")
+    return (reference_expansions - measured_expansions) * 100.0 / reference_expansions
+
+
 def run_benchmarks(sizes, repeats, seed, risk_weight):
     rows = []
     for size in sizes:
@@ -120,6 +128,9 @@ def run_benchmarks(sizes, repeats, seed, risk_weight):
                 f"A* cost differs from Dijkstra for {size} nodes: "
                 f"{astar.total_cost} != {dijkstra.total_cost}"
             )
+        expansion_reduction = search_space_reduction_percent(
+            dijkstra.expanded_nodes, astar.expanded_nodes
+        )
         for algorithm, measurement in by_algorithm.items():
             result = measurement["result"]
             rows.append({
@@ -128,6 +139,9 @@ def run_benchmarks(sizes, repeats, seed, risk_weight):
                 "path_cost": result.total_cost,
                 "path_length": len(result.path),
                 "expanded_nodes": result.expanded_nodes,
+                "search_space_reduction_pct": round(
+                    expansion_reduction if algorithm == "astar" else 0.0, 4
+                ),
                 "frontier_pushes": result.frontier_pushes,
                 "median_runtime_ms": round(measurement["median_ms"], 4),
                 "min_runtime_ms": round(measurement["min_ms"], 4),
@@ -164,13 +178,14 @@ def main():
     print(f"Seed {args.seed} | repeats {args.repeats} | risk weight {args.risk_weight}")
     print(f"Results written to {output}")
     print(
-        f"{'Nodes':>8} {'Algorithm':>10} {'Cost':>10} {'Expanded':>11} "
+        f"{'Nodes':>8} {'Algorithm':>10} {'Cost':>10} {'Expanded':>11} {'Reduction %':>12} "
         f"{'Median ms':>11} {'Prep ms':>9} {'Peak bytes':>12}"
     )
     for row in rows:
         print(
             f"{row['nodes']:>8} {row['algorithm']:>10} {row['path_cost']:>10.3f} "
-            f"{row['expanded_nodes']:>11} {row['median_runtime_ms']:>11.3f} "
+            f"{row['expanded_nodes']:>11} {row['search_space_reduction_pct']:>12.2f} "
+            f"{row['median_runtime_ms']:>11.3f} "
             f"{row['heuristic_preprocessing_ms']:>9.3f} {row['search_peak_bytes']:>12}"
         )
 
