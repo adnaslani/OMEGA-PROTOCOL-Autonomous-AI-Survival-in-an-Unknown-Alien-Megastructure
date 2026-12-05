@@ -8,6 +8,7 @@ import random
 import statistics
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,8 +45,10 @@ def build_variant(template: dict, seed: int) -> dict:
     return data
 
 
-def simulate(data: dict, strategy: str, max_turns: int) -> dict:
+def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool = False) -> dict:
     world = World(data, assignment_strategy=strategy)
+    if measure_memory:
+        tracemalloc.start()
     started = time.perf_counter()
     for _ in range(max_turns):
         world.step()
@@ -56,23 +59,43 @@ def simulate(data: dict, strategy: str, max_turns: int) -> dict:
         ):
             break
     elapsed_ms = (time.perf_counter() - started) * 1000
+    peak_bytes = 0
+    if measure_memory:
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
     total = len(world.objectives)
     completed = sum(objective.complete for objective in world.objectives)
+    alive = sum(robot.health > 0 for robot in world.robots)
+    failed = sum(
+        not objective.complete
+        and (
+            world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
+            or world.turn >= max_turns
+        )
+        for objective in world.objectives
+    )
     return {
         "mission_success": int(total > 0 and completed == total),
         "objectives_completed": completed,
         "objectives_total": total,
         "objective_completion_rate": completed / total if total else 1.0,
+        "failed_objectives": failed,
         "score": round(world.score, 4),
         "turns": world.turn,
+        "explored_rooms": len(world.discovered),
+        "explored_environment_rate": round(len(world.discovered) / len(world.graph), 4),
+        "robot_survival_rate": round(alive / len(world.robots), 4) if world.robots else 1.0,
         "energy_consumed": round(world.energy_consumed, 4),
         "energy_recharged": round(world.energy_recharged, 4),
         "blocked_moves": world.coordination_metrics["blocked_moves"],
         "prevented_conflicts": world.coordination_metrics["prevented_conflicts"],
         "robot_losses": world.hostile_metrics["robot_losses"],
+        "hostile_attacks": world.hostile_metrics["attacks"],
         "search_calls": world.search_metrics["calls"],
         "expanded_nodes": world.search_metrics["expanded_nodes"],
         "elapsed_ms": round(elapsed_ms, 4),
+        "average_turn_ms": round(elapsed_ms / world.turn, 4) if world.turn else 0.0,
+        "peak_memory_bytes": peak_bytes,
     }
 
 
@@ -103,6 +126,8 @@ def main() -> None:
         variant = build_variant(template, seed)
         for strategy in ("greedy", "optimal"):
             metrics = simulate(variant, strategy, args.max_turns)
+            memory_metrics = simulate(variant, strategy, args.max_turns, measure_memory=True)
+            metrics["peak_memory_bytes"] = memory_metrics["peak_memory_bytes"]
             results[strategy].append(metrics)
             rows.append({"scenario": index + 1, "seed": seed, "strategy": strategy, **metrics})
 
@@ -120,9 +145,11 @@ def main() -> None:
         score = statistics.mean(row["score"] for row in measurements)
         turns = statistics.mean(row["turns"] for row in measurements)
         elapsed = statistics.mean(row["elapsed_ms"] for row in measurements)
+        peak_memory = statistics.mean(row["peak_memory_bytes"] for row in measurements)
         print(
             f"{strategy}: mission success {success_rate:.1f}%, objectives {completion:.1f}%, "
-            f"mean score {score:.2f}, mean turns {turns:.2f}, mean runtime {elapsed:.2f} ms"
+            f"mean score {score:.2f}, mean turns {turns:.2f}, mean runtime {elapsed:.2f} ms, "
+            f"mean peak memory {peak_memory:.0f} bytes"
         )
 
 
