@@ -24,9 +24,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     print_title("Mission simulation", f"Scenario: {scenario_path.name}")
     print_section("Starting team")
     print_table(
-        ["Robot", "Role", "Starting room", "Energy", "Abilities"],
+        ["Robot", "Role", "Starting room", "Energy", "Capabilities", "Equipment"],
         [
-            (robot.id, robot.role, robot.position, f"{robot.energy:g}", ", ".join(robot.abilities) or "none")
+            (
+                robot.id,
+                robot.role,
+                robot.position,
+                f"{robot.energy:g}",
+                ", ".join(sorted(robot.capabilities)) or "none",
+                ", ".join(robot.equipment) or "none",
+            )
             for robot in world.robots
         ],
     )
@@ -86,10 +93,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Energy recharged", f"{world.energy_recharged:g}"),
         ("Scans", f"{world.exploration_metrics['scans']} ({world.exploration_metrics['rooms_revealed']} new rooms found)"),
         ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated"),
+        ("Permanent decisions", f"{world.irreversible_metrics['executed']} executed; {world.irreversible_metrics['declined']} declined"),
+        ("Equipment assigned", f"{world.equipment_metrics['assigned_items']} items ({world.equipment_metrics['total_weight']} weight; value {world.equipment_metrics['total_value']:g})"),
+        ("Hostile predictions", str(world.hostile_metrics["predictions"])),
+        ("Two-step threat rooms", str(world.hostile_metrics["two_step_threat_rooms"])),
+        ("Hostile encounters", str(world.hostile_metrics["encounters"])),
         ("Hostile attacks", str(world.hostile_metrics["attacks"])),
         ("Robots disabled", str(world.hostile_metrics["robot_losses"])),
         ("Blocked moves", str(world.coordination_metrics["blocked_moves"])),
         ("Conflicts avoided", str(world.coordination_metrics["prevented_conflicts"])),
+        ("Actual collisions", str(world.coordination_metrics["actual_collisions"])),
+        ("Average replanning", f"{world.average_replanning_time_ms:.3f} ms per turn"),
         ("Routes searched", f"{world.search_metrics['calls']} ({world.search_metrics['expanded_nodes']} rooms checked)"),
     ])
 

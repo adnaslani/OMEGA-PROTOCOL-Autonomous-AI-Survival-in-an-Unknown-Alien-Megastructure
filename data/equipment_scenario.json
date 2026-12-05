@@ -1,0 +1,38 @@
+{
+  "initially_known_edges": [["A", "B"], ["B", "C"]],
+  "graph": {
+    "A": [{"target": "B", "energy": 1}],
+    "B": [{"target": "A", "energy": 1}, {"target": "C", "energy": 1}],
+    "C": [{"target": "B", "energy": 1}]
+  },
+  "robots": [
+    {
+      "id": "R1",
+      "role": "Scout",
+      "position": "A",
+      "energy": 5,
+      "abilities": ["scan"],
+      "equipment_capacity": 1
+    }
+  ],
+  "objectives": [
+    {
+      "id": "O1",
+      "kind": "repair",
+      "location": "B",
+      "reward": 12,
+      "required_ability": "repair"
+    },
+    {
+      "id": "O2",
+      "kind": "scan",
+      "location": "C",
+      "reward": 8,
+      "required_ability": "scan"
+    }
+  ],
+  "equipment_pool": [
+    {"id": "repair_kit", "weight": 1, "grants": ["repair"]},
+    {"id": "security_tool", "weight": 1, "grants": ["hack"]}
+  ]
+}

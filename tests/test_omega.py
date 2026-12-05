@@ -103,6 +103,25 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(assignments["scout"].id, "scan")
         self.assertNotIn("carrier", assignments)
 
+    def test_assignment_reports_feasibility_pruning_separately_from_state_space(self):
+        world = make_world(
+            {"A": [{"target": "B"}], "B": [], "C": []},
+            robots=[{"id": "R1", "role": "Scout", "position": "A", "energy": 3,
+                     "abilities": ["scan"]}],
+            objectives=[
+                {"id": "O1", "kind": "scan", "location": "B", "reward": 5,
+                 "required_ability": "scan"},
+                {"id": "O2", "kind": "repair", "location": "C", "reward": 5,
+                 "required_ability": "repair"},
+            ],
+        )
+
+        world.assign()
+
+        self.assertEqual(world.assignment_metrics["possible_pairs"], 2)
+        self.assertEqual(world.assignment_metrics["candidate_pairs"], 1)
+        self.assertEqual(world.assignment_metrics["candidate_pruning_pct"], 50)
+
     def test_reaching_objective_consumes_energy_and_adds_score(self):
         world = make_world(
             {"A": [{"target": "B", "energy": 2}], "B": []},
@@ -141,6 +160,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(len(positions), len(set(positions)))
         self.assertEqual(world.coordination_metrics["rerouted_moves"], 1)
         self.assertEqual(world.coordination_metrics["prevented_conflicts"], 1)
+        self.assertEqual(world.coordination_metrics["actual_collisions"], 0)
 
     def test_opposing_edge_swap_is_blocked_safely(self):
         world = make_world(
@@ -160,6 +180,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         world.step()
         self.assertEqual([robot.position for robot in world.robots], ["A", "B"])
         self.assertEqual(world.coordination_metrics["prevented_conflicts"], 2)
+        self.assertEqual(world.coordination_metrics["actual_collisions"], 0)
 
     def test_objective_at_current_position_is_completed_without_moving(self):
         world = make_world(
@@ -364,6 +385,8 @@ class AssignmentAndSimulationTests(unittest.TestCase):
 
         self.assertEqual(world.hostiles[0].position, "B")
         self.assertEqual(world.hostile_metrics["pursuit_moves"], 1)
+        self.assertEqual(world.hostile_metrics["predictions"], 1)
+        self.assertGreater(world.hostile_metrics["encounters"], 0)
         self.assertTrue(any("HOSTILE H1 moved to B" in event for event in events))
 
     def test_hostile_attack_reduces_robot_health_and_counts_damage(self):
@@ -417,6 +440,20 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         world.step()
         self.assertEqual(world.hostiles[0].position, "B")
 
+    def test_hostile_prediction_includes_patrol_destination(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [],
+            "objectives": [],
+            "hostiles": [{"id": "H1", "position": "A", "patrol": ["A", "B"]}],
+        })
+
+        moves, predicted_rooms, _, _, second_step_rooms = world._hostile_moves()
+
+        self.assertEqual(moves["H1"], "B")
+        self.assertEqual(predicted_rooms, {"A", "B"})
+        self.assertEqual(second_step_rooms, {"A"})
+
     def test_example_runs_with_exploration_event_replanning_and_all_goals(self):
         scenario_path = Path(__file__).resolve().parents[1] / "data" / "scenario.json"
         import json
@@ -431,6 +468,18 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertGreater(world.exploration_metrics["scans"], 0)
         self.assertGreater(world.event_metrics["applied"], 0)
         self.assertGreater(world.event_metrics["routes_invalidated"], 0)
+
+    def test_step_reports_average_replanning_time(self):
+        world = make_world(
+            {"A": [{"target": "B"}], "B": []},
+            robots=[{"id": "R1", "role": "Engineer", "position": "A", "energy": 3}],
+            objectives=[{"id": "O1", "kind": "repair", "location": "B", "reward": 5}],
+        )
+
+        world.step()
+
+        self.assertEqual(world.planning_metrics["turns"], 1)
+        self.assertGreater(world.average_replanning_time_ms, 0)
 
 
 if __name__ == "__main__":

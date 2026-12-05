@@ -90,12 +90,20 @@ def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool 
         "energy_recharged": round(world.energy_recharged, 4),
         "blocked_moves": world.coordination_metrics["blocked_moves"],
         "prevented_conflicts": world.coordination_metrics["prevented_conflicts"],
+        "robot_collisions": world.coordination_metrics["actual_collisions"],
         "robot_losses": world.hostile_metrics["robot_losses"],
+        "hostile_predictions": world.hostile_metrics["predictions"],
+        "two_step_threat_rooms": world.hostile_metrics["two_step_threat_rooms"],
+        "hostile_encounters": world.hostile_metrics["encounters"],
         "hostile_attacks": world.hostile_metrics["attacks"],
         "search_calls": world.search_metrics["calls"],
         "expanded_nodes": world.search_metrics["expanded_nodes"],
         "elapsed_ms": round(elapsed_ms, 4),
         "average_turn_ms": round(elapsed_ms / world.turn, 4) if world.turn else 0.0,
+        "average_replanning_ms": round(world.average_replanning_time_ms, 4),
+        "assignment_candidate_pairs": world.assignment_metrics["candidate_pairs"],
+        "assignment_possible_pairs": world.assignment_metrics["possible_pairs"],
+        "assignment_candidate_pruning_pct": round(world.assignment_metrics["candidate_pruning_pct"], 4),
         "peak_memory_bytes": peak_bytes,
     }
 
@@ -157,10 +165,12 @@ def main() -> None:
         summary_rows.append((
             "Greedy" if strategy == "greedy" else "Optimal matching",
             f"{success_rate:.1f}%", f"{completion:.1f}%", f"{score:.2f}",
-            f"{turns:.1f}", f"{elapsed:.2f} ms", f"{peak_memory:,.0f} bytes",
+            f"{turns:.1f}",
+            f"{statistics.mean(row['average_replanning_ms'] for row in measurements):.3f} ms/turn",
+            f"{elapsed:.2f} ms", f"{peak_memory:,.0f} bytes",
         ))
     print_table(
-        ["Strategy", "Missions complete", "Objectives complete", "Mean score", "Mean turns", "Mean time", "Peak memory"],
+        ["Strategy", "Missions complete", "Objectives complete", "Mean score", "Mean turns", "Mean replanning", "Mean time", "Peak memory"],
         summary_rows,
     )
     print_section("Saved data")

@@ -5,6 +5,21 @@ from src.omega import World
 
 
 class IrreversibleDecisionTests(unittest.TestCase):
+    def test_simulation_executes_best_recommended_action_from_a_choice_group(self):
+        from pathlib import Path
+        import json
+
+        scenario_path = Path(__file__).resolve().parents[1] / "data" / "irreversible_scenario.json"
+        world = World(json.loads(scenario_path.read_text(encoding="utf-8")))
+
+        events = world.step()
+
+        self.assertIn("DECISION open_service_route", "\n".join(events))
+        self.assertTrue(world.edge("B", "C").open)
+        self.assertTrue(world.edge("A", "D").open)
+        self.assertEqual(world.irreversible_metrics["executed"], 1)
+        self.assertEqual(world.score, 2)
+
     def test_recommends_opening_route_when_it_enables_a_valuable_objective(self):
         world = World({
             "initially_known_edges": [["A", "B"], ["B", "C"]],

@@ -128,6 +128,32 @@ def evaluate_irreversible_action(
     )
 
 
+def apply_recommended_irreversible_action(
+    world: Any,
+    action: dict[str, Any],
+    robot_id: str,
+    evaluation: IrreversibleActionEvaluation | None = None,
+) -> IrreversibleActionEvaluation:
+    """Execute a recommended action when its robot has reached the action room."""
+    robot = next((item for item in world.robots if item.id == robot_id), None)
+    if robot is None:
+        raise ValueError(f"unknown robot {robot_id!r}")
+    if robot.position != action.get("room"):
+        raise ValueError("robot must be at the irreversible action room before execution")
+    if evaluation is None:
+        evaluation = evaluate_irreversible_action(world, action, robot_id)
+    if not evaluation.feasible or not evaluation.recommended:
+        return evaluation
+
+    energy_cost = float(action.get("energy_cost", 0.0))
+    robot.energy -= energy_cost
+    world.energy_consumed += energy_cost
+    world.score += float(action.get("reward", 0.0))
+    _apply_edge_effects(world, action)
+    world.invalidate_navigation_cache()
+    return evaluation
+
+
 def _apply_edge_effects(world: Any, action: dict[str, Any]) -> None:
     for field, should_open in (("open_edges", True), ("close_edges", False)):
         edge_pairs = action.get(field, [])

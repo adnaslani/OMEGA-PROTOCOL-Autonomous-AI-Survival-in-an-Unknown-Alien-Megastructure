@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import Counter, defaultdict, deque
+from copy import deepcopy
 import heapq
 import json
 import math
 from pathlib import Path
+from time import perf_counter_ns
 from typing import Any
 
+from src.decision_planning import (
+    apply_recommended_irreversible_action,
+    evaluate_irreversible_action,
+)
 from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
+from src.resource_allocation import dynamic_programming_allocation, greedy_allocation
 from src.task_allocation import greedy_assignment, maximum_weight_assignment
 
 
@@ -35,10 +42,17 @@ class Robot:
     max_energy: float | None = None
     cargo_capacity: float = math.inf
     cargo_items: list[str] = field(default_factory=list)
+    equipment_capacity: int = 0
+    equipment: list[str] = field(default_factory=list)
+    equipment_abilities: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
             self.max_energy = self.energy
+
+    @property
+    def capabilities(self) -> set[str]:
+        return set(self.abilities) | set(self.equipment_abilities)
 
 
 @dataclass
@@ -118,6 +132,34 @@ class World:
         self.robots = [Robot(**robot) for robot in data["robots"]]
         self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
+        self.equipment_pool = deepcopy(data.get("equipment_pool", []))
+        if not isinstance(self.equipment_pool, list) or any(
+            not isinstance(item, dict) for item in self.equipment_pool
+        ):
+            raise ValueError("equipment_pool must be a list of objects")
+        for item in self.equipment_pool:
+            grants = item.get("grants", [])
+            if not isinstance(grants, list) or any(
+                not isinstance(ability, str) or not ability for ability in grants
+            ):
+                raise ValueError("equipment grants must be a list of ability names")
+        raw_actions = data.get("irreversible_actions", [])
+        if not isinstance(raw_actions, list) or any(not isinstance(action, dict) for action in raw_actions):
+            raise ValueError("irreversible_actions must be a list of objects")
+        self.irreversible_actions = deepcopy(raw_actions)
+        action_ids = [action.get("id") for action in self.irreversible_actions]
+        if any(not isinstance(identifier, str) or not identifier for identifier in action_ids):
+            raise ValueError("irreversible action IDs must be non-empty strings")
+        if len(set(action_ids)) != len(action_ids):
+            raise ValueError("irreversible action IDs must be unique")
+        for action in self.irreversible_actions:
+            if action.get("room") not in self.graph:
+                raise ValueError(f"irreversible action {action['id']!r} references an unknown room")
+            action.setdefault("choice_group", action["id"])
+            if not isinstance(action["choice_group"], str) or not action["choice_group"]:
+                raise ValueError("irreversible action choice_group must be a non-empty string")
+        self._resolved_irreversible_groups: set[str] = set()
+        self.irreversible_metrics = {"evaluated": 0, "executed": 0, "declined": 0}
         self.objective_diagnostics: dict[str, dict[str, str]] = {}
         self.extraction_points = list(data.get("extraction_points", []))
         self.charging_stations = {
@@ -152,6 +194,8 @@ class World:
                 raise ValueError(f"robot {robot.id!r} max_energy must be finite and at least its current energy")
             if math.isnan(robot.cargo_capacity) or robot.cargo_capacity < 0:
                 raise ValueError(f"robot {robot.id!r} cargo_capacity must be non-negative")
+            if not isinstance(robot.equipment_capacity, int) or robot.equipment_capacity < 0:
+                raise ValueError(f"robot {robot.id!r} equipment_capacity must be a non-negative integer")
         for hostile in self.hostiles:
             if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
                 raise ValueError(f"hostile {hostile.id!r} references an unknown room")
@@ -213,31 +257,115 @@ class World:
         self._last_planned_routes: dict[str, list[str]] = {}
         self.event_metrics = {"applied": 0, "routes_invalidated": 0}
         self.exploration_metrics = {"scans": 0, "rooms_revealed": 0}
-        self.hostile_metrics = {"patrol_moves": 0, "pursuit_moves": 0, "attacks": 0, "robot_losses": 0}
+        self.hostile_metrics = {
+            "patrol_moves": 0,
+            "pursuit_moves": 0,
+            "predictions": 0,
+            "two_step_threat_rooms": 0,
+            "encounters": 0,
+            "attacks": 0,
+            "robot_losses": 0,
+        }
         self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
+        self.planning_metrics = {
+            "assignment_ms": 0.0,
+            "navigation_ms": 0.0,
+            "exploration_ms": 0.0,
+            "hostile_prediction_ms": 0.0,
+            "energy_route_ms": 0.0,
+            "irreversible_evaluation_ms": 0.0,
+            "turns": 0,
+        }
         self.coordination_metrics = {
             "blocked_moves": 0,
             "rerouted_moves": 0,
             "prevented_conflicts": 0,
+            "actual_collisions": 0,
             "yield_moves": 0,
         }
         self.assignment_metrics = {
             "strategy": "optimal",
             "candidate_pairs": 0,
+            "possible_pairs": 0,
+            "candidate_pruning_pct": 0.0,
             "total_utility": 0.0,
             "assigned_robots": 0,
         }
         self._reported_objective_diagnostics: dict[str, dict[str, str]] = {}
         self._heuristic_scale_cache: dict[float, float] = {}
+        self.equipment_metrics = {
+            "strategy": "dynamic_programming",
+            "assigned_items": 0,
+            "total_value": 0.0,
+            "total_weight": 0,
+        }
+        if self.equipment_pool:
+            self.allocate_equipment(strategy="dynamic_programming")
 
     @staticmethod
     def _edge_key(first: str, second: str) -> frozenset[str]:
         return frozenset((first, second))
 
+    def allocate_equipment(self, *, strategy: str = "dynamic_programming") -> None:
+        """Choose a unique equipment loadout under each robot's weight limit."""
+        normalized_strategy = strategy.lower()
+        if normalized_strategy not in {"dynamic_programming", "greedy"}:
+            raise ValueError("equipment strategy must be 'dynamic_programming' or 'greedy'")
+        if not self.equipment_pool:
+            self.equipment_metrics = {
+                "strategy": normalized_strategy,
+                "assigned_items": 0,
+                "total_value": 0.0,
+                "total_weight": 0,
+            }
+            return
+
+        robots = [robot.id for robot in self.robots]
+        capacities = {robot.id: robot.equipment_capacity for robot in self.robots}
+        utilities = {}
+        for robot in self.robots:
+            already_available = robot.capabilities
+            for item in self.equipment_pool:
+                missing_abilities = set(item.get("grants", [])) - already_available
+                if not missing_abilities:
+                    continue
+                if "value" in item:
+                    value = float(item["value"])
+                else:
+                    value = sum(
+                        max(0.0, objective.reward)
+                        for objective in self.objectives
+                        if not objective.complete
+                        and objective.required_ability in missing_abilities
+                    )
+                if value > 0:
+                    utilities[(robot.id, item["id"])] = value
+
+        allocator = (
+            dynamic_programming_allocation
+            if normalized_strategy == "dynamic_programming"
+            else greedy_allocation
+        )
+        result = allocator(robots, capacities, self.equipment_pool, utilities)
+        items_by_id = {item["id"]: item for item in self.equipment_pool}
+        for robot in self.robots:
+            robot.equipment = list(result.assignments[robot.id])
+            robot.equipment_abilities = sorted({
+                ability
+                for item_id in robot.equipment
+                for ability in items_by_id[item_id].get("grants", [])
+            })
+        self.equipment_metrics = {
+            "strategy": normalized_strategy,
+            "assigned_items": sum(len(items) for items in result.assignments.values()),
+            "total_value": result.total_value,
+            "total_weight": result.total_weight,
+        }
+
     def scan(self, robot_id: str) -> list[str]:
         """Reveal unknown connections and adjacent rooms from one robot's room."""
         robot = next(robot for robot in self.robots if robot.id == robot_id)
-        if "scan" not in robot.abilities:
+        if "scan" not in robot.capabilities:
             return []
         unknown_edges = [edge for edge in self.graph.get(robot.position, []) if not edge.known]
         if not unknown_edges:
@@ -245,7 +373,7 @@ class World:
         if robot.energy < self.scan_energy:
             return [f"{robot.id}: not enough energy to scan"]
         if self.charging_stations:
-            hostile_next_rooms = set(self._hostile_moves()[0].values())
+            hostile_next_rooms = self._hostile_moves()[1]
             danger_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
             energy_to_charger = self._energy_routes_to_chargers(danger_rooms)[0]
             return_reserve = energy_to_charger.get(robot.position, math.inf)
@@ -282,6 +410,7 @@ class World:
         energy_to_charger: dict[str, float] | None = None,
     ) -> tuple[str, int] | None:
         """Choose the reachable known room with the most unknown exits per travel cost."""
+        started = perf_counter_ns()
         tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=forbidden_rooms)
         self.search_metrics["expanded_nodes"] += tree.expanded_nodes
         self.search_metrics["frontier_pushes"] += tree.frontier_pushes
@@ -311,6 +440,9 @@ class World:
             value = unknown_count / max(1.0, route_cost + route_energy)
             candidates.append((value, unknown_count, -route_cost, room))
         if not candidates:
+            self.planning_metrics["exploration_ms"] += (
+                perf_counter_ns() - started
+            ) / 1_000_000
             return None
         if self.exploration_strategy == "nearest":
             _, unknown_count, _, room = min(
@@ -318,6 +450,9 @@ class World:
             )
         else:
             _, unknown_count, _, room = max(candidates)
+        self.planning_metrics["exploration_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
         return room, unknown_count
 
     def _apply_dynamic_events(self) -> list[str]:
@@ -392,6 +527,7 @@ class World:
         self, forbidden_rooms: set[str] | None = None
     ) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
         """Return minimum known-path energy, next hop, and charger for each room."""
+        started = perf_counter_ns()
         blocked = forbidden_rooms or set()
         reverse_graph: dict[str, list[tuple[str, float]]] = {room: [] for room in self.graph}
         for source, edges in self.graph.items():
@@ -427,6 +563,9 @@ class World:
                     next_hop[previous] = room
                     charger_for[previous] = charger
                     heapq.heappush(frontier, (candidate, previous, charger))
+        self.planning_metrics["energy_route_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
         return distances, next_hop, charger_for
 
     def _minimum_energy_path(self, start: str, goal: str) -> float:
@@ -512,11 +651,13 @@ class World:
         energy, route_cost, room = min(options)
         return room, energy, route_cost
 
-    def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int]]:
+    def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int], set[str]]:
+        started = perf_counter_ns()
         moves: dict[str, str] = {}
-        pursuit_rooms: set[str] = set()
         pursuing_ids: set[str] = set()
         next_patrol_indices: dict[str, int] = {}
+        second_step_rooms: set[str] = set()
+        intent_targets: dict[str, str] = {}
         for hostile in self.hostiles:
             distances, predecessors = self._true_search(hostile.position)
             targets = []
@@ -528,10 +669,10 @@ class World:
                     targets.append((distance, robot.id, robot.position))
             target_room = min(targets)[2] if targets else None
             if target_room is not None:
+                intent_targets[hostile.id] = target_room
                 route = self._reconstruct_true_path(target_room, predecessors)
                 if route and len(route) > 1:
                     moves[hostile.id] = route[1]
-                    pursuit_rooms.add(route[1])
                     pursuing_ids.add(hostile.id)
                 else:
                     moves[hostile.id] = hostile.position
@@ -540,12 +681,33 @@ class World:
                 if hostile.position == hostile.patrol[patrol_index % len(hostile.patrol)]:
                     patrol_index = (patrol_index + 1) % len(hostile.patrol)
                 waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
+                intent_targets[hostile.id] = waypoint
                 next_patrol_indices[hostile.id] = patrol_index
                 route = self._reconstruct_true_path(waypoint, predecessors)
                 moves[hostile.id] = route[1] if route and len(route) > 1 else hostile.position
             else:
                 moves[hostile.id] = hostile.position
-        return moves, pursuit_rooms, pursuing_ids, next_patrol_indices
+        # Plan routes against the hostile's two-turn reachability envelope. The
+        # second step follows the same currently selected pursuit/patrol target.
+        for hostile in self.hostiles:
+            next_position = moves[hostile.id]
+            if next_position == hostile.position:
+                continue
+            second_rooms = {
+                edge.target for edge in self.graph.get(next_position, [])
+                if edge.open
+            }
+            target = intent_targets.get(hostile.id)
+            if target is not None:
+                _, predecessors = self._true_search(next_position)
+                route = self._reconstruct_true_path(target, predecessors)
+                if route and len(route) > 1:
+                    second_rooms = {route[1]}
+            second_step_rooms.update(second_rooms)
+        self.planning_metrics["hostile_prediction_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
+        return moves, set(moves.values()) | second_step_rooms, pursuing_ids, next_patrol_indices, second_step_rooms
 
     def find_path(
         self,
@@ -563,6 +725,7 @@ class World:
             if scale is None:
                 scale = heuristic_scale(self.graph, self.coordinates, risk_weight)
                 self._heuristic_scale_cache[risk_weight] = scale
+        started = perf_counter_ns()
         result = search(
             self.graph,
             start,
@@ -574,6 +737,9 @@ class World:
             forbidden_nodes=forbidden_nodes,
             forbidden_edges=forbidden_edges,
         )
+        self.planning_metrics["navigation_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
         self.search_metrics["expanded_nodes"] += result.expanded_nodes
         self.search_metrics["frontier_pushes"] += result.frontier_pushes
         self.search_metrics["calls"] += 1
@@ -597,6 +763,7 @@ class World:
         _energy_to_charger: dict[str, float] | None = None,
     ) -> dict[str, Objective]:
         """Assign unique objectives by maximum total reward-adjusted utility."""
+        started = perf_counter_ns()
         normalized_strategy = strategy.lower()
         if normalized_strategy not in {"optimal", "greedy"}:
             raise ValueError("strategy must be 'optimal' or 'greedy'")
@@ -639,9 +806,9 @@ class World:
                 transport_artifact = self._is_transport_artifact(objective)
                 if objective.collected and objective.carrier_id != robot.id:
                     continue
-                if objective.required_ability and objective.required_ability not in robot.abilities:
+                if objective.required_ability and objective.required_ability not in robot.capabilities:
                     continue
-                if transport_artifact and "carry" not in robot.abilities:
+                if transport_artifact and "carry" not in robot.capabilities:
                     continue
                 compatible_robots[objective.id].append(robot)
                 if carrying_artifact and not objective.collected:
@@ -749,6 +916,11 @@ class World:
         self.assignment_metrics = {
             "strategy": normalized_strategy,
             "candidate_pairs": len(utilities),
+            "possible_pairs": len(active_robots) * len(objectives),
+            "candidate_pruning_pct": (
+                100.0 * (1 - len(utilities) / (len(active_robots) * len(objectives)))
+                if active_robots and objectives else 0.0
+            ),
             "total_utility": result.total_utility + sum(
                 utilities[(robot_id, objective.id)]
                 for robot_id, objective in forced_assignments.items()
@@ -832,16 +1004,60 @@ class World:
                 "status": "impossible" if permanent else "waiting",
                 "reason": reason,
             }
+        self.planning_metrics["assignment_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
         return assignments
 
     def edge(self, source: str, target: str) -> Edge:
         return next(edge for edge in self.graph[source] if edge.target == target)
 
+    def _consider_irreversible_actions(self, log: list[str]) -> None:
+        started = perf_counter_ns()
+        pending_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for action in self.irreversible_actions:
+            group = action["choice_group"]
+            if group not in self._resolved_irreversible_groups:
+                pending_groups[group].append(action)
+
+        for group, actions in pending_groups.items():
+            options = []
+            eligible_robot_present = False
+            for action in actions:
+                for robot in self.robots:
+                    if robot.health <= 0 or robot.position != action["room"]:
+                        continue
+                    eligible_robot_present = True
+                    result = evaluate_irreversible_action(self, action, robot.id)
+                    self.irreversible_metrics["evaluated"] += 1
+                    if result.feasible and result.recommended:
+                        options.append((result.net_utility, action["id"], robot.id, action, result))
+
+            if not options:
+                if eligible_robot_present:
+                    self.irreversible_metrics["declined"] += 1
+                continue
+
+            _, _, robot_id, action, evaluation = max(options, key=lambda item: (item[0], item[1]))
+            apply_recommended_irreversible_action(self, action, robot_id, evaluation)
+            self._resolved_irreversible_groups.add(group)
+            self.irreversible_metrics["executed"] += 1
+            log.append(
+                f"DECISION {action['id']}: executed for estimated net value "
+                f"{evaluation.net_utility:+.2f}"
+            )
+        self.planning_metrics["irreversible_evaluation_ms"] += (
+            perf_counter_ns() - started
+        ) / 1_000_000
+
     def step(self) -> list[str]:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
-        hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices = self._hostile_moves()
+        self._consider_irreversible_actions(log)
+        hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices, second_step_rooms = self._hostile_moves()
+        self.hostile_metrics["predictions"] += len(hostile_moves)
+        self.hostile_metrics["two_step_threat_rooms"] += len(second_step_rooms)
         hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
         energy_to_charger, energy_next_hop, _ = self._energy_routes_to_chargers(hostile_rooms)
         assignments = self.assign(
@@ -876,7 +1092,7 @@ class World:
                 self.score += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
                 objective = None
-                if "scan" in robot.abilities:
+                if "scan" in robot.capabilities:
                     log.extend(self.scan(robot.id))
 
             target_room = self._objective_target(objective) if objective else None
@@ -899,7 +1115,7 @@ class World:
                     continue
 
                 frontier = None
-                if "scan" in robot.abilities:
+                if "scan" in robot.capabilities:
                     log.extend(self.scan(robot.id))
                     frontier = self._frontier_target(robot, hostile_rooms, energy_to_charger)
 
@@ -984,6 +1200,8 @@ class World:
             occupancy[previous_position] -= 1
             if occupancy[previous_position] <= 0:
                 del occupancy[previous_position]
+            if occupancy[edge.target] > 0:
+                self.coordination_metrics["actual_collisions"] += 1
             occupancy[edge.target] += 1
             robot.position = edge.target
             robot.energy -= edge.energy
@@ -1044,8 +1262,11 @@ class World:
                 log.append(f"{robot.id}: rerouted around traffic")
 
             previous_position = robot.position
+            movement_edge = tuple(sorted((previous_position, edge.target)))
+            if occupancy[edge.target] > 0 or movement_edge in reserved_edges:
+                self.coordination_metrics["actual_collisions"] += 1
             reserved_destinations.add(edge.target)
-            reserved_edges.add(tuple(sorted((previous_position, edge.target))))
+            reserved_edges.add(movement_edge)
             occupancy[previous_position] -= 1
             if occupancy[previous_position] <= 0:
                 del occupancy[previous_position]
@@ -1088,6 +1309,8 @@ class World:
                 if robot.health <= 0:
                     continue
                 distance = distances.get(robot.position)
+                if distance is not None and distance <= hostile.detection_range:
+                    self.hostile_metrics["encounters"] += 1
                 if distance is not None and distance <= hostile.attack_range:
                     robot.health = max(0.0, robot.health - hostile.damage)
                     self.hostile_metrics["attacks"] += 1
@@ -1095,6 +1318,7 @@ class World:
                     if robot.health == 0:
                         self.hostile_metrics["robot_losses"] += 1
                         log.append(f"{robot.id} was disabled")
+        self.planning_metrics["turns"] += 1
         return log
 
     def summary(self) -> str:
@@ -1108,6 +1332,20 @@ class World:
                 for robot in self.robots
             )
         )
+
+    @property
+    def average_replanning_time_ms(self) -> float:
+        planning_phases = (
+            "assignment_ms",
+            "navigation_ms",
+            "exploration_ms",
+            "hostile_prediction_ms",
+            "energy_route_ms",
+            "irreversible_evaluation_ms",
+        )
+        total_ms = sum(self.planning_metrics[phase] for phase in planning_phases)
+        turns = self.planning_metrics["turns"]
+        return total_ms / turns if turns else 0.0
 
 
 def load_world(filename: str | Path) -> World:

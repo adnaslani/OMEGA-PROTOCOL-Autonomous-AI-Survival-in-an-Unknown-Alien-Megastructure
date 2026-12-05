@@ -1,0 +1,5 @@
+rooms,edges,robots,objectives,turns,elapsed_ms,peak_memory_bytes,search_calls,expanded_nodes,candidate_pairs,possible_pairs,candidate_pruning_pct
+100,99,3,10,1,0.881,40905,9,346,30,30,0.0
+1000,999,5,25,1,22.325,410472,12,8062,125,125,0.0
+10000,9999,10,50,1,1103.235,6748224,20,200000,500,500,0.0
+100000,99999,10,50,1,14780.624,102848548,20,2000000,500,500,0.0

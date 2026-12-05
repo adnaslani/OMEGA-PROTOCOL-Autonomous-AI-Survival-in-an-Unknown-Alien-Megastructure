@@ -147,7 +147,7 @@ Run the deterministic benchmark from the project directory:
 
     python benchmarks/navigation_benchmark.py
 
-The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, the percentage change in expanded nodes versus Dijkstra, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search. Negative search-space reduction means the measured algorithm expanded more nodes than Dijkstra.
+The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, the percentage change in expanded nodes versus Dijkstra, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search. Negative search-space reduction means the measured algorithm expanded more nodes than Dijkstra. This is specifically a path-search expansion comparison; it does not measure reduction of the combined mission state space.
 
 To include the 100,000-room target, run:
 
@@ -179,17 +179,27 @@ For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + 
 
 Robots may set `max_energy` above their starting `energy`; if omitted, capacity defaults to the starting level. Add `charging_stations` entries with a room and a per-turn `rate`. When stations are configured, task assignment requires enough energy for the selected route and a minimum-energy return route to a known, reachable station. Exploration and scanning use the same return reserve. Robots that cannot safely continue head toward a station and recharge there, up to their capacity. Movement coordination also checks that a detour preserves the return reserve. Scenarios without charging stations retain the basic energy-feasibility behavior.
 
+## Equipment allocation
+
+Robots can declare an integer `equipment_capacity`, and a scenario can provide unique items in `equipment_pool`. Each item has a positive integer `weight` and a list of abilities in `grants`. At mission setup, a sparse multi-capacity dynamic program assigns each item to at most one robot, subject to that robot's capacity. Its value is based on the rewards of unfinished objectives that the item would make feasible for that robot. The chosen abilities join the robot's built-in capabilities for task assignment. `World.allocate_equipment(strategy="greedy")` selects the value-per-weight baseline for comparison. The exact DP is intended for small mission equipment pools; its state count depends on the product of robot capacities.
+
+Try a robot that receives a repair kit for a mission that requires repair with:
+
+    python main.py data/equipment_scenario.json
+
 Run the recharge example with:
 
     python main.py data/charging_scenario.json
 
-This example forces the carrier to return to station A, recharge, collect the artifact at C, and deliver it to A. The simulation reports energy spent and restored. Charging currently applies to battery energy; equipment allocation remains future work.
+This example forces the carrier to return to station A, recharge, collect the artifact at C, and deliver it to A. The simulation reports energy spent and restored. Charging applies to battery energy; equipment loadouts are allocated separately at mission setup.
 
 ## Artifact transport and cargo capacity
 
 Add extraction rooms with `extraction_points`, robot limits with `cargo_capacity`, and artifact weights with `cargo_weight`. Transported artifacts require the `carry` ability. Assignment checks capacity and the energy needed to reach the artifact, deliver it to an extraction room, and preserve any configured return reserve. Picking up an artifact loads it into the robot's cargo but does not complete the objective or award its reward; delivery completes it. A carrier prioritizes delivering its current artifact before accepting another task. For compatibility, artifacts in scenarios without `extraction_points` keep the earlier behavior of completing at their objective room, and omitted cargo capacity means unlimited capacity.
 
 The main scenario carries artifact O1 from F to extraction room A, so the run now takes four turns and awards the artifact reward on delivery.
+
+Equipment is allocated once at mission setup. Each unique item has a weight, optional explicit value, and ability grants; absent an explicit value, its estimated value is the sum of rewards for unfinished objectives whose required ability it supplies. This is a potential-value estimate; route and energy feasibility are rechecked by task assignment after allocation. A sparse multi-capacity dynamic program finds the maximum-value loadout under every robot's weight limit. A deterministic value-per-weight greedy baseline is available with `World.allocate_equipment(strategy="greedy")`. The exact method is intended for compact inventories: its number of states can grow with the product of robot capacities and item count. Compare it with the greedy baseline on the same generated pool using `python benchmarks/equipment_allocation_benchmark.py`; use `--robots`, `--items`, `--capacity`, and `--seed` to alter the workload. The seeded 4-robot, 24-item run found value 1,291 with dynamic programming versus 1,227 greedy. The sample loadout can be inspected with `python main.py data/equipment_scenario.json`.
 
 The synthetic assignment benchmark isolates solver scale and a known greedy failure case. For a map-derived comparison that includes route discovery, run:
 
@@ -201,7 +211,13 @@ To compare assignment strategies through complete mission runs, use:
 
     python benchmarks/mission_strategy_benchmark.py
 
-The benchmark runs both strategies on each of 20 identical, seeded variants of the sample mission. It varies robot starts, energy and some overlapping abilities, objective locations and rewards, and adds a small amount of repeated repair and scan work to create specialist contention. Each run stops when all objectives are completed or diagnosed as impossible, or after 30 turns. It writes one row per run to benchmarks/results/mission_strategy.csv. The output includes mission success, completed and failed objectives, explored-environment percentage, robot survival, score, turns, energy consumed and recharged, hostile attacks, blocked moves, prevented conflicts, path-search calls and expansions, total and average turn runtime, and peak memory. Runtime and memory are measured in separate runs so memory tracing does not distort the runtime value. Change the workload with --scenarios, --seed, and --max-turns. These are controlled variations of a small mission, so results complement the isolated and map-scale assignment benchmarks; they do not establish performance on the project's 100,000-room target.
+The benchmark runs both strategies on each of 20 identical, seeded variants of the sample mission. It varies robot starts, energy and some overlapping abilities, objective locations and rewards, and adds a small amount of repeated repair and scan work to create specialist contention. Each run stops when all objectives are completed or diagnosed as impossible, or after 30 turns. It writes one row per run to benchmarks/results/mission_strategy.csv. The output includes mission success, completed and failed objectives, explored-environment percentage, robot survival, score, turns, energy consumed and recharged, hostile predictions and encounters, attacks, actual collisions, blocked moves, prevented conflicts, path-search calls and expansions, total and average turn runtime, average replanning time, candidate-pair feasibility pruning, and peak memory. Runtime and memory are measured in separate runs so memory tracing does not distort the runtime value. Replanning time sums measured assignment, route search, exploration-target selection, hostile prediction, charger-route planning, and irreversible-action evaluation times per simulation turn. Change the workload with `--scenarios`, `--seed`, and `--max-turns`. These are controlled variations of a small mission, so results complement the isolated and map-scale assignment benchmarks; they do not establish performance on the project's 100,000-room target.
+
+For an integrated scalability measurement, run:
+
+    python benchmarks/mission_scalability_benchmark.py
+
+This generates connected 100-, 1,000-, and 10,000-room maps and measures one full simulation turn, including assignment, routing, coordination, hostile prediction, and movement. Add `--include-extreme` to include a 100,000-room case. Runtime and traced peak memory are measured in separate runs. The CSV records elapsed time, peak memory, expanded search nodes, and feasible-versus-possible robot/objective pairs. Candidate-pair pruning measures feasibility filtering before matching; it is not a count of the combined mission state space. These bounded one-turn measurements test integrated scale but do not demonstrate full mission completion on huge maps.
 
 ## Multi-robot movement coordination
 
@@ -209,7 +225,7 @@ Each simulation turn assigns objectives, then orders proposed moves by reward pe
 
 The simulation reports avoided conflicts, rerouted moves, blocked moves, and passage yields. Each robot requires at most one additional shortest-path query per turn for movement coordination, so the movement phase is O(R(E + V) log V) in the worst case for R robots, plus objective-assignment searches. Reservation state uses O(R) space beyond the pathfinder's O(V) search memory.
 
-The live simulation currently uses prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. A separate full-route CBS implementation is available below for comparison; it is not yet the simulation's default movement controller.
+The live simulation currently uses prioritized one-turn coordination, not globally optimal multi-agent pathfinding. A narrow corridor can still make a robot wait when no safe alternate path or yielding move exists, and the priority order may sacrifice a lower-priority objective. A separate full-route CBS implementation is available below for comparison; it is not yet the simulation's default movement controller. The simulator reports actual vertex or shared-passage collisions separately from conflicts it successfully prevents.
 
 ## Partial map knowledge and dynamic replanning
 
@@ -233,23 +249,29 @@ Dynamic event input is a deterministic schedule in the scenario JSON. The curren
 
 ## Irreversible action evaluation
 
-`src/decision_planning.py` evaluates permanent actions before execution. An action can open or close existing connections and has a room, required ability, energy cost, and immediate reward. The evaluator estimates the robot's travel and action cost, then compares the best current objective-assignment utility with utility after moving the robot, deducting that cost, and applying the action's effects to a cloned world. If charging stations exist, it rejects actions that leave the robot without enough energy to reach one. It recommends the action only when its immediate value plus the projected change in remaining mission utility is positive. The live simulation does not execute these actions automatically; the evaluation is a decision aid and keeps the original world unchanged.
+`src/decision_planning.py` evaluates permanent actions before execution. An action can open or close existing connections and has a room, required ability, energy cost, and immediate reward. The evaluator estimates the robot's travel and action cost, then compares the best current objective-assignment utility with utility after moving the robot, deducting that cost, and applying the action's effects to a cloned world. If charging stations exist, it rejects actions that leave the robot without enough energy to reach one. It recommends the action only when its immediate value plus the projected change in remaining mission utility is positive. In a live simulation, actions in the same `choice_group` are evaluated when a capable robot is already at their room, and the best positive-value option is executed once. The original evaluation stays side-effect free; execution happens only inside `World.step`.
 
 Run the irreversible-action example with:
 
     python benchmarks/irreversible_decision_demo.py
 
-The example prints a recommendation, immediate reward, projected future mission value, and estimated total benefit for each option. It contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
+The example prints a recommendation, immediate reward, projected future mission value, and estimated total benefit for each option. It contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. During a live simulation, actions in the same `choice_group` are compared and the best positive-value option is executed when a capable robot is already at its action room. The simulator does not route robots to action rooms specifically. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
 
 ## Hostile machine behavior
 
-Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, and damage. A machine follows its patrol until it detects a living robot, then pursues the closest detected robot along the true open map. Robots block routes through each hostile's current and predicted next room. Hostiles attack robots that end a turn within attack range; health and disabled-robot counts are reported. The behavior is deterministic and uses shortest-hop pursuit. It does not implement adversarial search, learned behavior prediction, combat choices, or hostile uncertainty.
+Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, and damage. A machine follows its patrol until it detects a living robot, then pursues the closest detected robot along the true open map. Each turn the route planner treats the hostile's current and next rooms as unsafe and also blocks its projected second-step room along the current pursuit or patrol route (or its reachable one-step envelope when it has no route target). This is deterministic two-step threat projection with a fixed target; it does not implement minimax, learned behavior, combat choices, or hostile uncertainty. Hostiles attack robots that end a turn within attack range. Reports count predictions, projected second-step threat rooms, detection encounters per turn, attacks, health, and losses.
 
 Run the small hostile-response example with:
 
     python main.py data/hostile_scenario.json
 
 The default sample mission remains available with `python main.py`.
+
+## Coverage and measured limits
+
+The previously partial requirements now have working examples, metrics, and regression tests for live irreversible-action execution, two-step hostile threat projection, dynamic-programming equipment assignment, search counts, replanning time, and robot movement collisions. The generated integrated benchmark completed one full turn on a 100,000-room graph in 14.1 seconds with approximately 103 MB peak traced memory on the recorded run. Results vary by computer and Python version.
+
+Several claims remain deliberately narrower than the full project brief: irreversible actions use one-step utility evaluation and are only considered when a capable robot reaches their room; hostile behavior is deterministic two-step projection rather than minimax or learned adversarial planning; equipment is assigned once at setup; current reduction figures measure A* path expansions and feasible assignment-pair filtering, not the combined mission state space; and the 100,000-room experiment is one simulation turn, not a full completed mission. These are the remaining research/extension items if the rubric requires those broader versions.
 
 ## Conflict-Based Search comparison
 

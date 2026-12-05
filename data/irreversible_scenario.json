@@ -41,6 +41,7 @@
     {
       "id": "open_service_route",
       "name": "Open the service route",
+      "choice_group": "reactor_control",
       "robot_id": "R1",
       "room": "A",
       "required_ability": "hack",
@@ -52,6 +53,7 @@
     {
       "id": "seal_old_route",
       "name": "Seal the old route",
+      "choice_group": "reactor_control",
       "robot_id": "R1",
       "room": "A",
       "required_ability": "hack",
