@@ -133,7 +133,7 @@ The starter includes unit tests using Python's built-in `unittest` module. No ex
 python -m unittest discover -s tests -v
 ```
 
-The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, and multi-agent planning.
+The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, multi-agent planning, and both frontier-selection policies.
 
 ## Navigation strategy comparison
 
@@ -222,6 +222,12 @@ The default exploration policy chooses a reachable frontier by unknown exits per
     python benchmarks/exploration_strategy_benchmark.py
 
 The benchmark writes paired results to benchmarks/results/exploration_strategy.csv. It reports room and connection coverage, fully mapped maps, scans, energy, turns, path-search effort, runtime, and peak memory for 100-room maps. Runtime and memory are measured in separate runs. These generated maps isolate exploration from mission assignment and hostile behavior; they complement the full-mission benchmark rather than predict every mission outcome.
+
+To demonstrate exploration on a fresh generated map, run:
+
+    python benchmarks/unseen_environment_demo.py
+
+The demo starts with one scout and no known connections in a seeded 100-room map. It prints mapping progress every ten turns and the final room/link coverage. Choose a different deterministic map with `--seed 123` or compare the nearest-frontier baseline with `--strategy nearest`.
 
 Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Probabilistic events and communication loss are not implemented.
 

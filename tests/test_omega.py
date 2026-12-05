@@ -39,6 +39,47 @@ class NavigationTests(unittest.TestCase):
 
 
 class AssignmentAndSimulationTests(unittest.TestCase):
+    def test_exploration_strategy_defaults_to_information_gain(self):
+        world = World({"graph": {"A": []}, "robots": [], "objectives": []})
+        self.assertEqual(world.exploration_strategy, "information_gain")
+
+    def test_exploration_strategy_rejects_unknown_policy(self):
+        with self.assertRaisesRegex(ValueError, "exploration_strategy"):
+            World(
+                {"graph": {"A": []}, "robots": [], "objectives": []},
+                exploration_strategy="random",
+            )
+
+    def test_nearest_and_information_gain_choose_different_frontiers(self):
+        scenario = {
+            "initially_known": ["A", "B"],
+            "initially_known_edges": [["A", "B"]],
+            "graph": {
+                "A": [
+                    {"target": "B", "cost": 1},
+                    {"target": "C", "known": False},
+                ],
+                "B": [
+                    {"target": "A", "cost": 1},
+                    {"target": "D", "known": False},
+                    {"target": "E", "known": False},
+                ],
+                "C": [{"target": "A", "known": False}],
+                "D": [{"target": "B", "known": False}],
+                "E": [{"target": "B", "known": False}],
+            },
+            "robots": [{
+                "id": "R1", "role": "Scout", "position": "A",
+                "energy": 10, "abilities": ["scan"],
+            }],
+            "objectives": [],
+        }
+        informed = World(scenario)
+        nearest = World(scenario, exploration_strategy="nearest")
+
+        self.assertEqual(informed._frontier_target(informed.robots[0]), ("B", 2))
+        self.assertEqual(nearest._frontier_target(nearest.robots[0]), ("A", 1))
+
     def test_scenario_rejects_connections_to_unknown_rooms(self):
         with self.assertRaisesRegex(ValueError, "unknown room"):
             make_world(
