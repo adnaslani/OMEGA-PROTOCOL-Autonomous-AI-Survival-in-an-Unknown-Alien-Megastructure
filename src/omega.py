@@ -67,10 +67,19 @@ class Objective:
 
 
 class World:
-    def __init__(self, data: dict[str, Any], *, assignment_strategy: str = "optimal"):
+    def __init__(
+        self,
+        data: dict[str, Any],
+        *,
+        assignment_strategy: str = "optimal",
+        exploration_strategy: str = "information_gain",
+    ):
         if assignment_strategy not in {"optimal", "greedy"}:
             raise ValueError("assignment_strategy must be 'optimal' or 'greedy'")
+        if exploration_strategy not in {"information_gain", "nearest"}:
+            raise ValueError("exploration_strategy must be 'information_gain' or 'nearest'")
         self.assignment_strategy = assignment_strategy
+        self.exploration_strategy = exploration_strategy
         if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
             raise ValueError("scenario must contain a graph object")
         for room, edges in data["graph"].items():
@@ -303,7 +312,12 @@ class World:
             candidates.append((value, unknown_count, -route_cost, room))
         if not candidates:
             return None
-        _, unknown_count, _, room = max(candidates)
+        if self.exploration_strategy == "nearest":
+            _, unknown_count, _, room = min(
+                candidates, key=lambda item: (-item[2], -item[1], item[3])
+            )
+        else:
+            _, unknown_count, _, room = max(candidates)
         return room, unknown_count
 
     def _apply_dynamic_events(self) -> list[str]:

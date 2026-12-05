@@ -217,6 +217,12 @@ The world can contain connections that robots have not discovered yet. Set initi
 
 The sample scenario starts with a partial map. At turn 3, event E1 closes connection D-F. World.step applies due events before assigning tasks, records any stored route that used the changed connection, clears cached navigation data, and plans again on the updated graph. The run currently ends with all three objectives completed and reports scans, newly discovered rooms, applied events, invalidated routes, and energy consumed.
 
+The default exploration policy chooses a reachable frontier by unknown exits per estimated travel cost. Set `exploration_strategy="nearest"` when creating a `World` to use the nearest reachable frontier as a baseline. Compare both policies on the same seeded partial maps with:
+
+    python benchmarks/exploration_strategy_benchmark.py
+
+The benchmark writes paired results to benchmarks/results/exploration_strategy.csv. It reports room and connection coverage, fully mapped maps, scans, energy, turns, path-search effort, runtime, and peak memory for 100-room maps. Runtime and memory are measured in separate runs. These generated maps isolate exploration from mission assignment and hostile behavior; they complement the full-mission benchmark rather than predict every mission outcome.
+
 Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Probabilistic events and communication loss are not implemented.
 
 ## Hostile machine behavior
