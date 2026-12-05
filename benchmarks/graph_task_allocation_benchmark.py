@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.omega import World
 
 
@@ -161,14 +162,26 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Results written to {output}")
-    print(f"{'Dataset':<10} {'Strategy':<9} {'Feasible':>9} {'Assigned':>9} {'Utility':>10} {'Median ms':>11}")
-    for row in rows:
-        print(
-            f"{row['dataset']:<10} {row['strategy']:<9} {row['feasible_pairs']:>9} "
-            f"{row['assigned_robots']:>9} {row['total_utility']:>10.2f} "
-            f"{row['median_total_assignment_ms']:>11.2f}"
-        )
+    print_title("Map-based task allocation", "Greedy assignment vs optimal matching")
+    print_facts([
+        ("Datasets", ", ".join(args.datasets)),
+        ("Repeated runs", str(args.repeats)),
+    ])
+    print_section("Results")
+    print_table(
+        ["Dataset", "Robots", "Objectives", "Method", "Feasible pairs", "Assigned", "Total value", "Median time"],
+        [
+            (
+                row["dataset"], row["robots"], row["objectives"],
+                "Greedy" if row["strategy"] == "greedy" else "Optimal matching",
+                row["feasible_pairs"], row["assigned_robots"],
+                f"{row['total_utility']:.2f}",
+                f"{row['median_total_assignment_ms']:.2f} ms",
+            )
+            for row in rows
+        ],
+    )
+    print_facts([("Full results", format_path(output))])
 
 
 if __name__ == "__main__":

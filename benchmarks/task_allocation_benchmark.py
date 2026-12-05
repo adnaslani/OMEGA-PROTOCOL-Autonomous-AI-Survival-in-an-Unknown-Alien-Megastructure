@@ -11,6 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.task_allocation import greedy_assignment, maximum_weight_assignment
 
 
@@ -105,14 +106,25 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Results written to {output}")
-    print(f"{'Dataset':<10} {'Method':<10} {'Assigned':>9} {'Utility':>10} {'Median ms':>11} {'Peak bytes':>12}")
-    for row in rows:
-        print(
-            f"{row['dataset']:<10} {row['method']:<10} {row['assigned_robots']:>9} "
-            f"{row['total_utility']:>10.1f} {row['median_runtime_ms']:>11.3f} "
-            f"{row['peak_bytes']:>12}"
-        )
+    print_title("Task allocation comparison", "Greedy assignment vs Hungarian matching")
+    print_facts([
+        ("Datasets", ", ".join(args.datasets)),
+        ("Repeated runs", str(args.repeats)),
+    ])
+    print_section("Results")
+    print_table(
+        ["Dataset", "Robots", "Objectives", "Method", "Assigned", "Total value", "Median time", "Peak memory"],
+        [
+            (
+                row["dataset"], row["robots"], row["objectives"],
+                "Hungarian matching" if row["method"] == "hungarian" else "Greedy",
+                row["assigned_robots"], f"{row['total_utility']:.1f}",
+                f"{row['median_runtime_ms']:.3f} ms", f"{row['peak_bytes']:,} bytes",
+            )
+            for row in rows
+        ],
+    )
+    print_facts([("Full results", format_path(output))])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import csv
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.navigation import SearchResult, heuristic_scale, search
 
 
@@ -174,20 +175,29 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Python {platform.python_version()} | {platform.platform()}")
-    print(f"Seed {args.seed} | repeats {args.repeats} | risk weight {args.risk_weight}")
-    print(f"Results written to {output}")
-    print(
-        f"{'Nodes':>8} {'Algorithm':>10} {'Cost':>10} {'Expanded':>11} {'Reduction %':>12} "
-        f"{'Median ms':>11} {'Prep ms':>9} {'Peak bytes':>12}"
+    print_title("Navigation comparison", "Dijkstra vs A* on weighted grid maps")
+    print_facts([
+        ("Map sizes", ", ".join(f"{size:,} rooms" for size in args.sizes)),
+        ("Repeated runs", str(args.repeats)),
+        ("Random seed", str(args.seed)),
+        ("Python version", platform.python_version()),
+    ])
+    print_section("Results")
+    print_table(
+        ["Map size", "Method", "Route cost", "Rooms searched", "Search reduction", "Median time", "A* setup", "Peak memory"],
+        [
+            (
+                f"{row['nodes']:,}", row["algorithm"].upper(), f"{row['path_cost']:.3f}",
+                f"{row['expanded_nodes']:,}", f"{row['search_space_reduction_pct']:.2f}%",
+                f"{row['median_runtime_ms']:.3f} ms",
+                f"{row['heuristic_preprocessing_ms']:.3f} ms",
+                f"{row['search_peak_bytes']:,} bytes",
+            )
+            for row in rows
+        ],
     )
-    for row in rows:
-        print(
-            f"{row['nodes']:>8} {row['algorithm']:>10} {row['path_cost']:>10.3f} "
-            f"{row['expanded_nodes']:>11} {row['search_space_reduction_pct']:>12.2f} "
-            f"{row['median_runtime_ms']:>11.3f} "
-            f"{row['heuristic_preprocessing_ms']:>9.3f} {row['search_peak_bytes']:>12}"
-        )
+    print_section("Saved data")
+    print_facts([("CSV file", format_path(output))])
 
 
 if __name__ == "__main__":

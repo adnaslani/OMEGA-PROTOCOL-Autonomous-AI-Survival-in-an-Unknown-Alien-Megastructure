@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.omega import World
 
 
@@ -127,7 +128,15 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Wrote {len(rows)} runs ({args.scenarios} paired maps) to {output}")
+    print_title("Exploration strategy comparison", "Information gain vs nearest frontier")
+    print_facts([
+        ("Paired maps", str(args.scenarios)),
+        ("Map size", "100 rooms per map"),
+        ("Maximum turns", str(args.max_turns)),
+        ("Random seed", str(args.seed)),
+    ])
+    print_section("Average results")
+    summary_rows = []
     for strategy, results in measurements.items():
         coverage = statistics.mean(row["room_coverage"] for row in results) * 100
         links = statistics.mean(row["link_coverage"] for row in results) * 100
@@ -136,12 +145,20 @@ def main() -> None:
         complete = statistics.mean(row["completed"] for row in results) * 100
         runtime = statistics.mean(row["runtime_ms"] for row in results)
         expansions = statistics.mean(row["expanded_nodes"] for row in results)
-        print(
-            f"{strategy}: rooms {coverage:.1f}%, links {links:.1f}%, "
-            f"fully mapped {complete:.1f}%, mean energy {energy:.1f}, "
-            f"mean turns {turns:.1f}, mean runtime {runtime:.1f} ms, "
-            f"mean expanded nodes {expansions:.0f}"
-        )
+        summary_rows.append((
+            "Nearest frontier" if strategy == "nearest" else "Information gain",
+            f"{coverage:.1f}%", f"{links:.1f}%", f"{complete:.1f}%",
+            f"{energy:.1f}", f"{turns:.1f}", f"{runtime:.1f} ms", f"{expansions:.0f}",
+        ))
+    print_table(
+        ["Strategy", "Rooms mapped", "Links mapped", "Maps complete", "Energy used", "Turns", "Mean time", "Search expansions"],
+        summary_rows,
+    )
+    print_section("Saved data")
+    print_facts([
+        ("Run records", f"{len(rows)} ({args.scenarios} maps x 2 strategies)"),
+        ("CSV file", format_path(output)),
+    ])
 
 
 if __name__ == "__main__":

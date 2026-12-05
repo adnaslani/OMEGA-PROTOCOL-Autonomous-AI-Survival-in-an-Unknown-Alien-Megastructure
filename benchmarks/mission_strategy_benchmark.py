@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.omega import World
 
 
@@ -138,7 +139,14 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Wrote {len(rows)} runs ({args.scenarios} paired scenarios) to {output}")
+    print_title("Full mission comparison", "Greedy assignment vs optimal matching")
+    print_facts([
+        ("Paired scenarios", str(args.scenarios)),
+        ("Maximum turns", str(args.max_turns)),
+        ("Random seed", str(args.seed)),
+    ])
+    print_section("Average results")
+    summary_rows = []
     for strategy, measurements in results.items():
         success_rate = statistics.mean(row["mission_success"] for row in measurements) * 100
         completion = statistics.mean(row["objective_completion_rate"] for row in measurements) * 100
@@ -146,11 +154,20 @@ def main() -> None:
         turns = statistics.mean(row["turns"] for row in measurements)
         elapsed = statistics.mean(row["elapsed_ms"] for row in measurements)
         peak_memory = statistics.mean(row["peak_memory_bytes"] for row in measurements)
-        print(
-            f"{strategy}: mission success {success_rate:.1f}%, objectives {completion:.1f}%, "
-            f"mean score {score:.2f}, mean turns {turns:.2f}, mean runtime {elapsed:.2f} ms, "
-            f"mean peak memory {peak_memory:.0f} bytes"
-        )
+        summary_rows.append((
+            "Greedy" if strategy == "greedy" else "Optimal matching",
+            f"{success_rate:.1f}%", f"{completion:.1f}%", f"{score:.2f}",
+            f"{turns:.1f}", f"{elapsed:.2f} ms", f"{peak_memory:,.0f} bytes",
+        ))
+    print_table(
+        ["Strategy", "Missions complete", "Objectives complete", "Mean score", "Mean turns", "Mean time", "Peak memory"],
+        summary_rows,
+    )
+    print_section("Saved data")
+    print_facts([
+        ("Run records", f"{len(rows)} ({args.scenarios} scenarios x 2 strategies)"),
+        ("CSV file", format_path(output)),
+    ])
 
 
 if __name__ == "__main__":

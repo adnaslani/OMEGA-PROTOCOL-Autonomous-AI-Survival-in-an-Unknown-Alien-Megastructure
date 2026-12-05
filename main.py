@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 from typing import Sequence
 
+from src.console import print_facts, print_section, print_table, print_title
 from src.omega import load_world
 
 
@@ -20,13 +21,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         scenario_path = Path(__file__).parent / scenario_path
 
     world = load_world(scenario_path)
-    print("OMEGA PROTOCOL - starter simulation")
-    print(world.summary())
+    print_title("Mission simulation", f"Scenario: {scenario_path.name}")
+    print_section("Starting team")
+    print_table(
+        ["Robot", "Role", "Starting room", "Energy", "Abilities"],
+        [
+            (robot.id, robot.role, robot.position, f"{robot.energy:g}", ", ".join(robot.abilities) or "none")
+            for robot in world.robots
+        ],
+    )
     for _ in range(12):
         events = world.step()
         if events:
-            print(f"\nTurn {world.turn}")
-            print("\n".join("  " + event for event in events))
+            print_section(f"Turn {world.turn}")
+            for event in events:
+                print(f"  - {event}")
         if all(
             objective.complete
             or world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
@@ -34,63 +43,55 @@ def main(argv: Sequence[str] | None = None) -> None:
         ):
             break
 
-    print("\nFinal state")
-    print(world.summary())
-    delivered_artifacts = sum(
-        objective.kind == "artifact" and objective.complete
-        for objective in world.objectives
+    completed = sum(objective.complete for objective in world.objectives)
+    print_section("Mission result")
+    print_facts([
+        ("Outcome", "Complete" if completed == len(world.objectives) else "Incomplete"),
+        ("Objectives", f"{completed} of {len(world.objectives)} completed"),
+        ("Final score", f"{world.score:g} points"),
+        ("Mission time", f"{world.turn} turns"),
+        ("Map explored", f"{len(world.discovered)} of {len(world.graph)} rooms ({len(world.discovered) / len(world.graph):.0%})"),
+        ("Artifacts delivered", str(sum(
+            objective.kind == "artifact" and objective.complete
+            for objective in world.objectives
+        ))),
+    ])
+
+    print_section("Robot status")
+    print_table(
+        ["Robot", "Room", "Energy", "Health", "Cargo"],
+        [
+            (
+                robot.id,
+                robot.position,
+                f"{robot.energy:g}",
+                f"{robot.health:g}",
+                ", ".join(robot.cargo_items) or "none",
+            )
+            for robot in world.robots
+        ],
     )
-    print(f"Artifacts delivered: {delivered_artifacts}")
     unresolved = [objective for objective in world.objectives if not objective.complete]
     if unresolved:
-        print("Unresolved objectives:")
+        print_section("Objectives still open")
         for objective in unresolved:
             diagnostic = world.objective_diagnostics.get(
                 objective.id,
                 {"status": "waiting", "reason": "no assignment diagnosis available"},
             )
-            print(f"  {objective.id}: {diagnostic['status']} - {diagnostic['reason']}")
-    print("Discovered rooms:", ", ".join(sorted(world.discovered)))
-    print(
-        "Exploration:",
-        f"{world.exploration_metrics['scans']} scans,",
-        f"{world.exploration_metrics['rooms_revealed']} new rooms revealed",
-    )
-    print(
-        "Dynamic events:",
-        f"{world.event_metrics['applied']} applied,",
-        f"{world.event_metrics['routes_invalidated']} planned routes invalidated",
-    )
-    print(
-        "Energy:",
-        f"{world.energy_consumed:g} consumed,",
-        f"{world.energy_recharged:g} recharged",
-    )
-    print(
-        "Hostile activity:",
-        f"{world.hostile_metrics['pursuit_moves']} pursuit moves,",
-        f"{world.hostile_metrics['attacks']} attacks,",
-        f"{world.hostile_metrics['robot_losses']} robot losses",
-    )
-    print(
-        "Task allocation:",
-        f"{world.assignment_metrics['strategy']} strategy,",
-        f"{world.assignment_metrics['assigned_robots']} robots assigned,",
-        f"utility {world.assignment_metrics['total_utility']:.2f}",
-    )
-    print(
-        "Pathfinding metrics:",
-        f"{world.search_metrics['calls']} searches,",
-        f"{world.search_metrics['expanded_nodes']} expanded nodes,",
-        f"{world.search_metrics['frontier_pushes']} frontier pushes",
-    )
-    print(
-        "Coordination metrics:",
-        f"{world.coordination_metrics['prevented_conflicts']} conflicts prevented,",
-        f"{world.coordination_metrics['rerouted_moves']} rerouted moves,",
-        f"{world.coordination_metrics['blocked_moves']} blocked moves,",
-        f"{world.coordination_metrics['yield_moves']} passage yields",
-    )
+            print(f"  - {objective.id}: {diagnostic['status']} — {diagnostic['reason']}")
+    print_section("Performance summary")
+    print_facts([
+        ("Energy used", f"{world.energy_consumed:g}"),
+        ("Energy recharged", f"{world.energy_recharged:g}"),
+        ("Scans", f"{world.exploration_metrics['scans']} ({world.exploration_metrics['rooms_revealed']} new rooms found)"),
+        ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated"),
+        ("Hostile attacks", str(world.hostile_metrics["attacks"])),
+        ("Robots disabled", str(world.hostile_metrics["robot_losses"])),
+        ("Blocked moves", str(world.coordination_metrics["blocked_moves"])),
+        ("Conflicts avoided", str(world.coordination_metrics["prevented_conflicts"])),
+        ("Routes searched", f"{world.search_metrics['calls']} ({world.search_metrics['expanded_nodes']} rooms checked)"),
+    ])
 
 
 if __name__ == "__main__":

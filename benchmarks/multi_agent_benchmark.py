@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.console import format_path, print_facts, print_section, print_table, print_title
 from src.multi_agent import conflict_based_search, prioritized_planning
 
 
@@ -141,14 +142,27 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Results written to {output}")
-    print(f"{'Scenario':<22} {'Solver':<12} {'Status':<27} {'SOC':>5} {'Makespan':>9} {'HL nodes':>9} {'Median ms':>11}")
-    for row in rows:
-        print(
-            f"{row['scenario']:<22} {row['solver']:<12} {row['status']:<27} "
-            f"{str(row['sum_of_costs']):>5} {str(row['makespan']):>9} "
-            f"{row['high_level_nodes']:>9} {row['median_runtime_ms']:>11.3f}"
-        )
+    print_title("Multi-robot route comparison", "Prioritized planning vs Conflict-Based Search")
+    print_facts([
+        ("Repeated runs", str(args.repeats)),
+        ("CBS search limit", f"{args.high_level_limit} high-level steps"),
+    ])
+    print_section("Results")
+    print_table(
+        ["Scenario", "Method", "Outcome", "Total route length", "Turns", "CBS steps", "Median time"],
+        [
+            (
+                row["scenario"],
+                "Prioritized" if row["solver"] == "prioritized" else "Conflict-Based Search",
+                row["status"].replace("_", " "),
+                str(row["sum_of_costs"]), str(row["makespan"]),
+                str(row["high_level_nodes"]), f"{row['median_runtime_ms']:.3f} ms",
+            )
+            for row in rows
+        ],
+    )
+    print_section("Saved data")
+    print_facts([("CSV file", format_path(output))])
 
 
 if __name__ == "__main__":

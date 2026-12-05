@@ -239,7 +239,7 @@ Run the irreversible-action example with:
 
     python benchmarks/irreversible_decision_demo.py
 
-The example contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
+The example prints a recommendation, immediate reward, projected future mission value, and estimated total benefit for each option. It contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
 
 ## Hostile machine behavior
 
