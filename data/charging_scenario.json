@@ -8,11 +8,12 @@
     "C": [{"target": "B", "cost": 1, "energy": 1}]
   },
   "robots": [
-    {"id": "R1", "role": "Carrier", "position": "B", "energy": 1, "max_energy": 6, "abilities": ["carry"]}
+    {"id": "R1", "role": "Carrier", "position": "B", "energy": 1, "max_energy": 6, "abilities": ["carry"], "cargo_capacity": 2}
   ],
   "objectives": [
-    {"id": "O1", "kind": "artifact", "location": "C", "reward": 10, "required_ability": "carry"}
+    {"id": "O1", "kind": "artifact", "location": "C", "reward": 10, "required_ability": "carry", "cargo_weight": 1}
   ],
+  "extraction_points": ["A"],
   "charging_stations": [
     {"room": "A", "rate": 3}
   ]

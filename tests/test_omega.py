@@ -210,16 +210,43 @@ class AssignmentAndSimulationTests(unittest.TestCase):
 
         self.assertEqual(world.assign(), {})
         events = []
-        for _ in range(8):
+        for _ in range(5):
+            events.extend(world.step())
+        self.assertTrue(world.objectives[0].collected)
+        self.assertFalse(world.objectives[0].complete)
+        self.assertEqual(world.robots[0].cargo_items, ["O1"])
+        for _ in range(3):
             events.extend(world.step())
             if all(objective.complete for objective in world.objectives):
                 break
 
         self.assertTrue(all(objective.complete for objective in world.objectives))
-        self.assertEqual(world.robots[0].position, "C")
-        self.assertEqual(world.robots[0].energy, 4)
+        self.assertEqual(world.robots[0].position, "A")
+        self.assertEqual(world.robots[0].energy, 2)
         self.assertEqual(world.energy_recharged, 6)
+        self.assertFalse(world.objectives[0].collected)
+        self.assertEqual(world.robots[0].cargo_items, [])
         self.assertTrue(any("returning to recharge at A" in event for event in events))
+        self.assertTrue(any("delivered O1 at A" in event for event in events))
+
+    def test_artifact_over_carrier_capacity_is_impossible(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}], "C": []},
+            "robots": [{
+                "id": "R1", "role": "Carrier", "position": "A", "energy": 5,
+                "abilities": ["carry"], "cargo_capacity": 1,
+            }],
+            "objectives": [{
+                "id": "O1", "kind": "artifact", "location": "B", "reward": 10,
+                "required_ability": "carry", "cargo_weight": 2,
+            }],
+            "extraction_points": ["A"],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.objective_diagnostics["O1"]["status"], "impossible")
+        self.assertTrue(any("no active carrier has enough cargo capacity" in event for event in events))
 
     def test_objective_exceeding_full_battery_capacity_is_reported_impossible(self):
         world = World({

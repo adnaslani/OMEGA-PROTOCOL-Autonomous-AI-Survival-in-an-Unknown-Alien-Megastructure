@@ -163,9 +163,9 @@ For a graph with V rooms and E traversable connections, Dijkstra with a binary h
 
 World.assign builds feasible robot/objective pairs using one Dijkstra shortest-path tree per distinct robot starting room. A pair is infeasible if the robot lacks the required ability, no known route exists, or its current energy cannot cover the route and required return reserve. Its utility is:
 
-    reward - energy_weight * (outbound_energy + return_energy) - route_cost_weight * weighted_route_cost
+    reward - energy_weight * mission_energy - route_cost_weight * weighted_route_cost
 
-The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. `return_energy` is the minimum energy needed to reach a known, reachable charging station; it is zero when the scenario has no stations. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. Unassigned objectives receive a diagnostic: the simulation distinguishes permanently impossible goals from goals waiting for energy, map discovery, or another assignment. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
+The defaults are energy_weight=0.5 and route_cost_weight=0.25. Weighted route cost includes travel cost and risk; both weights can be adjusted for experiments. `mission_energy` includes travel to the objective, artifact delivery travel when applicable, and the minimum return energy to a known charging station; return energy is zero when the scenario has no stations. Hungarian maximum-weight matching assigns each objective to at most one robot and gives every robot a zero-utility idle option. Unassigned objectives receive a diagnostic: the simulation distinguishes permanently impossible goals from goals waiting for energy, map discovery, or another assignment. This avoids giving a flexible robot the only objective another robot can perform. Use World.assign(strategy="greedy") to compare the deterministic row-order greedy baseline.
 
 Run the assignment benchmark:
 
@@ -173,7 +173,7 @@ Run the assignment benchmark:
 
 It measures small, medium, large, and extreme robot/objective counts and writes results to benchmarks/results/task_allocation.csv. The seeded utility matrix includes a constructed contention case where greedy takes utility 100 and leaves a specialist with utility 1, while Hungarian assigns utilities 99 and 98 for a team total of 197. Private objectives for the remaining robots keep the assignment workload scalable. In the recorded run, total utility was 161 versus 257 (small), 549 versus 645 (medium), 1,496 versus 1,592 (large), and 5,565 versus 5,661 (extreme), greedy versus Hungarian. On the extreme 100-robot/2,000-objective matrix, Hungarian took about 191 ms versus 46 ms for greedy. These scores come from a deliberately constructed synthetic matrix, not a full mission simulation. The experiment checks that the optimal result is never worse than greedy on the same matrix. It measures the assignment solver separately from route discovery; World.assign also performs the per-robot Dijkstra searches needed to build feasible candidates.
 
-For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. The utility model does not yet include deadlines, cargo capacity, or equipment allocation.
+For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. Cargo capacity is enforced as a feasibility constraint; the utility model does not yet include deadlines or equipment allocation.
 
 ## Energy reserve and recharging
 
@@ -183,7 +183,13 @@ Run the recharge example with:
 
     python main.py data/charging_scenario.json
 
-This example forces the carrier to return to station A, recharge, and then complete the objective at C. The simulation reports energy spent and restored. Charging currently applies to battery energy; cargo capacity and equipment allocation remain future work.
+This example forces the carrier to return to station A, recharge, collect the artifact at C, and deliver it to A. The simulation reports energy spent and restored. Charging currently applies to battery energy; equipment allocation remains future work.
+
+## Artifact transport and cargo capacity
+
+Add extraction rooms with `extraction_points`, robot limits with `cargo_capacity`, and artifact weights with `cargo_weight`. Transported artifacts require the `carry` ability. Assignment checks capacity and the energy needed to reach the artifact, deliver it to an extraction room, and preserve any configured return reserve. Picking up an artifact loads it into the robot's cargo but does not complete the objective or award its reward; delivery completes it. A carrier prioritizes delivering its current artifact before accepting another task. For compatibility, artifacts in scenarios without `extraction_points` keep the earlier behavior of completing at their objective room, and omitted cargo capacity means unlimited capacity.
+
+The main scenario carries artifact O1 from F to extraction room A, so the run now takes four turns and awards the artifact reward on delivery.
 
 The synthetic assignment benchmark isolates solver scale and a known greedy failure case. For a map-derived comparison that includes route discovery, run:
 

@@ -3,11 +3,10 @@ from __future__ import annotations
 """Small, dependency-free OMEGA PROTOCOL simulation starter."""
 
 from dataclasses import dataclass, field
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 import heapq
 import json
 import math
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +33,8 @@ class Robot:
     abilities: list[str] = field(default_factory=list)
     health: float = 100.0
     max_energy: float | None = None
+    cargo_capacity: float = math.inf
+    cargo_items: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
@@ -59,6 +60,10 @@ class Objective:
     reward: float
     required_ability: str | None = None
     complete: bool = False
+    cargo_weight: float = 1.0
+    collected: bool = False
+    carrier_id: str | None = None
+    delivery_location: str | None = None
 
 
 class World:
@@ -102,6 +107,7 @@ class World:
         self.hostiles = [Hostile(**hostile) for hostile in data.get("hostiles", [])]
         self.objectives = [Objective(**obj) for obj in data["objectives"]]
         self.objective_diagnostics: dict[str, dict[str, str]] = {}
+        self.extraction_points = list(data.get("extraction_points", []))
         self.charging_stations = {
             station["room"]: float(station.get("rate", 4.0))
             for station in data.get("charging_stations", [])
@@ -115,6 +121,10 @@ class World:
             if len(set(identifiers)) != len(identifiers):
                 raise ValueError(f"{collection_name} IDs must be unique")
         room_names = set(self.graph)
+        if any(room not in room_names for room in self.extraction_points):
+            raise ValueError("extraction points must reference known rooms")
+        if len(set(self.extraction_points)) != len(self.extraction_points):
+            raise ValueError("extraction points must be unique")
         for robot in self.robots:
             if robot.position not in room_names:
                 raise ValueError(f"robot {robot.id!r} starts in an unknown room")
@@ -128,6 +138,8 @@ class World:
                 or robot.max_energy < robot.energy
             ):
                 raise ValueError(f"robot {robot.id!r} max_energy must be finite and at least its current energy")
+            if math.isnan(robot.cargo_capacity) or robot.cargo_capacity < 0:
+                raise ValueError(f"robot {robot.id!r} cargo_capacity must be non-negative")
         for hostile in self.hostiles:
             if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
                 raise ValueError(f"hostile {hostile.id!r} references an unknown room")
@@ -145,6 +157,19 @@ class World:
                 raise ValueError(f"objective {objective.id!r} is in an unknown room")
             if not math.isfinite(objective.reward):
                 raise ValueError(f"objective {objective.id!r} reward must be finite")
+            if not math.isfinite(objective.cargo_weight) or objective.cargo_weight <= 0:
+                raise ValueError(f"objective {objective.id!r} cargo_weight must be finite and positive")
+            if objective.collected and objective.carrier_id not in {robot.id for robot in self.robots}:
+                raise ValueError(f"collected objective {objective.id!r} must identify its carrier")
+            if objective.delivery_location is not None and objective.delivery_location not in room_names:
+                raise ValueError(f"objective {objective.id!r} has an unknown delivery room")
+            if objective.collected:
+                carrier = next(robot for robot in self.robots if robot.id == objective.carrier_id)
+                if objective.id not in carrier.cargo_items:
+                    carrier.cargo_items.append(objective.id)
+        for robot in self.robots:
+            if self._carried_weight(robot.id) > robot.cargo_capacity:
+                raise ValueError(f"robot {robot.id!r} starts above its cargo capacity")
         for room, rate in self.charging_stations.items():
             if room not in room_names:
                 raise ValueError(f"charging station references unknown room {room!r}")
@@ -406,6 +431,70 @@ class World:
                     heapq.heappush(frontier, (candidate, edge.target))
         return math.inf
 
+    def _is_transport_artifact(self, objective: Objective) -> bool:
+        return objective.kind == "artifact" and bool(self.extraction_points)
+
+    def _carried_weight(self, robot_id: str) -> float:
+        return sum(
+            objective.cargo_weight
+            for objective in self.objectives
+            if objective.collected and objective.carrier_id == robot_id
+        )
+
+    def _objective_target(self, objective: Objective) -> str:
+        if self._is_transport_artifact(objective) and objective.collected:
+            return objective.delivery_location or objective.location
+        return objective.location
+
+    def _collect_artifact(
+        self,
+        objective: Objective,
+        robot: Robot,
+        log: list[str],
+        forbidden_rooms: set[str] | None = None,
+    ) -> None:
+        route = self._best_extraction_route(objective.location, forbidden_rooms)
+        if route is None:
+            log.append(f"OBJECTIVE {objective.id} waiting: no known route to extraction")
+            return
+        objective.collected = True
+        objective.carrier_id = robot.id
+        objective.delivery_location = route[0]
+        robot.cargo_items.append(objective.id)
+        log.append(
+            f"{robot.id}: picked up {objective.id} ({objective.cargo_weight:g} cargo weight); "
+            f"deliver to {objective.delivery_location}"
+        )
+
+    def _deliver_artifact(self, objective: Objective, robot: Robot, log: list[str]) -> None:
+        objective.complete = True
+        objective.collected = False
+        objective.carrier_id = None
+        if objective.id in robot.cargo_items:
+            robot.cargo_items.remove(objective.id)
+        self.score += objective.reward
+        log.append(f"{robot.id}: delivered {objective.id} at {robot.position}")
+        log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
+
+    def _best_extraction_route(
+        self, start: str, forbidden_rooms: set[str] | None = None
+    ) -> tuple[str, float, float] | None:
+        tree = dijkstra_tree(self.graph, start, forbidden_nodes=forbidden_rooms)
+        self.search_metrics["expanded_nodes"] += tree.expanded_nodes
+        self.search_metrics["frontier_pushes"] += tree.frontier_pushes
+        self.search_metrics["calls"] += 1
+        options = []
+        for room in self.extraction_points:
+            route = tree.path_to(room)
+            if route is None:
+                continue
+            energy = sum(self.edge(source, target).energy for source, target in zip(route, route[1:]))
+            options.append((energy, tree.distances[room], room))
+        if not options:
+            return None
+        energy, route_cost, room = min(options)
+        return room, energy, route_cost
+
     def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int]]:
         moves: dict[str, str] = {}
         pursuit_rooms: set[str] = set()
@@ -512,7 +601,16 @@ class World:
         active_robots = [robot for robot in self.robots if robot.health > 0]
         compatible_robots: dict[str, list[Robot]] = defaultdict(list)
         rejection_reasons: dict[str, list[str]] = defaultdict(list)
+        extraction_routes = {
+            objective.id: self._best_extraction_route(objective.location, _hostile_rooms)
+            for objective in objectives
+            if self._is_transport_artifact(objective) and not objective.collected
+        }
         for robot in active_robots:
+            carrying_artifact = any(
+                objective.collected and objective.carrier_id == robot.id
+                for objective in self.objectives
+            )
             tree = trees.get(robot.position)
             if tree is None:
                 tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=_hostile_rooms)
@@ -521,26 +619,73 @@ class World:
                 self.search_metrics["frontier_pushes"] += tree.frontier_pushes
                 self.search_metrics["calls"] += 1
             for objective in objectives:
+                transport_artifact = self._is_transport_artifact(objective)
+                if objective.collected and objective.carrier_id != robot.id:
+                    continue
                 if objective.required_ability and objective.required_ability not in robot.abilities:
                     continue
+                if transport_artifact and "carry" not in robot.abilities:
+                    continue
                 compatible_robots[objective.id].append(robot)
-                route = tree.path_to(objective.location)
+                if carrying_artifact and not objective.collected:
+                    rejection_reasons[objective.id].append(
+                        f"{robot.id} must deliver its current artifact before taking another task"
+                    )
+                    continue
+                if transport_artifact and not objective.collected:
+                    extraction_route = extraction_routes[objective.id]
+                    if extraction_route is None:
+                        rejection_reasons[objective.id].append(
+                            "no currently known safe route from the artifact to extraction"
+                        )
+                        continue
+                    extraction_location, delivery_energy, delivery_cost = extraction_route
+                    if objective.cargo_weight > robot.cargo_capacity:
+                        rejection_reasons[objective.id].append(
+                            f"{robot.id} maximum cargo capacity is below the artifact weight"
+                        )
+                        continue
+                    if self._carried_weight(robot.id) + objective.cargo_weight > robot.cargo_capacity:
+                        rejection_reasons[objective.id].append(
+                            f"{robot.id} must deliver current cargo before taking this artifact"
+                        )
+                        continue
+                    target_room = objective.location
+                    return_room = extraction_location
+                elif transport_artifact:
+                    if objective.delivery_location is None:
+                        rejection_reasons[objective.id].append(
+                            "collected artifact has no selected extraction point"
+                        )
+                        continue
+                    target_room = objective.delivery_location
+                    return_room = target_room
+                    delivery_energy = 0.0
+                    delivery_cost = 0.0
+                else:
+                    target_room = objective.location
+                    return_room = target_room
+                    delivery_energy = 0.0
+                    delivery_cost = 0.0
+
+                route = tree.path_to(target_room)
                 if route is None:
                     rejection_reasons[objective.id].append("no currently known safe route")
                     continue
-                travel_energy = sum(
+                approach_energy = sum(
                     self.edge(source, target).energy
                     for source, target in zip(route, route[1:])
                 )
                 return_energy = _energy_to_charger.get(
-                    objective.location, math.inf if self.charging_stations else 0.0
+                    return_room, math.inf if self.charging_stations else 0.0
                 )
                 if self.charging_stations and not math.isfinite(return_energy):
                     rejection_reasons[objective.id].append(
                         f"{robot.id} has no known return route to a charging station"
                     )
                     continue
-                required_energy = travel_energy + return_energy
+                mission_energy = approach_energy + delivery_energy
+                required_energy = mission_energy + return_energy
                 if required_energy > robot.energy:
                     if self.charging_stations and required_energy > robot.max_energy:
                         rejection_reasons[objective.id].append(
@@ -558,30 +703,46 @@ class World:
                             f"current charge is {robot.energy:g} and no charging station is configured"
                         )
                     continue
-                route_cost = tree.distances[objective.location]
+                route_cost = tree.distances[target_room] + delivery_cost
                 utilities[(robot.id, objective.id)] = (
                     objective.reward
-                    - energy_weight * (travel_energy + return_energy)
+                    - energy_weight * required_energy
                     - route_cost_weight * route_cost
                 )
 
-        robot_ids = [robot.id for robot in active_robots]
-        objective_ids = [objective.id for objective in objectives]
+        forced_assignments = {
+            objective.carrier_id: objective
+            for objective in objectives
+            if objective.collected
+            and objective.carrier_id is not None
+            and (objective.carrier_id, objective.id) in utilities
+        }
+        forced_objective_ids = {objective.id for objective in forced_assignments.values()}
+        robot_ids = [robot.id for robot in active_robots if robot.id not in forced_assignments]
+        objective_ids = [objective.id for objective in objectives if objective.id not in forced_objective_ids]
+        matching_utilities = {
+            pair: utility for pair, utility in utilities.items()
+            if pair[0] in robot_ids and pair[1] in objective_ids
+        }
         if normalized_strategy == "optimal":
-            result = maximum_weight_assignment(robot_ids, objective_ids, utilities)
+            result = maximum_weight_assignment(robot_ids, objective_ids, matching_utilities)
         elif normalized_strategy == "greedy":
-            result = greedy_assignment(robot_ids, objective_ids, utilities)
+            result = greedy_assignment(robot_ids, objective_ids, matching_utilities)
         objective_by_id = {objective.id: objective for objective in objectives}
         self.assignment_metrics = {
             "strategy": normalized_strategy,
             "candidate_pairs": len(utilities),
-            "total_utility": result.total_utility,
-            "assigned_robots": result.matched_robots,
+            "total_utility": result.total_utility + sum(
+                utilities[(robot_id, objective.id)]
+                for robot_id, objective in forced_assignments.items()
+            ),
+            "assigned_robots": result.matched_robots + len(forced_assignments),
         }
-        assignments = {
+        assignments = dict(forced_assignments)
+        assignments.update({
             robot_id: objective_by_id[objective_id]
             for robot_id, objective_id in result.assignments.items()
-        }
+        })
         assigned_objective_ids = {objective.id for objective in assignments.values()}
         self.objective_diagnostics = {}
         for robot_id, objective in assignments.items():
@@ -614,9 +775,13 @@ class World:
 
             reasons = rejection_reasons[objective.id]
             reason = reasons[0] if reasons else "no feasible robot-objective pair was found"
-            permanent = False
-            if map_complete and not future_open_event and not self.hostiles:
-                if all("no currently known safe route" in item for item in reasons):
+            permanent = bool(reasons) and all(
+                "maximum cargo capacity is below" in item for item in reasons
+            )
+            if permanent:
+                reason = "no active carrier has enough cargo capacity for this artifact"
+            elif map_complete and not future_open_event and not self.hostiles:
+                if reasons and all("no currently known safe route" in item for item in reasons):
                     permanent = True
                     reason = "no route exists in the fully known map"
                 elif not self.charging_stations and reasons and all(
@@ -681,7 +846,14 @@ class World:
             if robot.health <= 0:
                 continue
             objective = assignments.get(robot.id)
-            if objective and robot.position == objective.location:
+            target_room = self._objective_target(objective) if objective else None
+            if objective and robot.position == target_room:
+                if self._is_transport_artifact(objective):
+                    if objective.collected:
+                        self._deliver_artifact(objective, robot, log)
+                    else:
+                        self._collect_artifact(objective, robot, log, hostile_rooms)
+                    continue
                 objective.complete = True
                 self.score += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
@@ -689,7 +861,7 @@ class World:
                 if "scan" in robot.abilities:
                     log.extend(self.scan(robot.id))
 
-            target_room = objective.location if objective else None
+            target_room = self._objective_target(objective) if objective else None
             task_kind = "mission"
             priority_reward = objective.reward if objective else 0.0
             if objective is None:
@@ -866,7 +1038,12 @@ class World:
             self.discovered.add(robot.position)
             log.append(f"{robot.id} -> {robot.position} (-{edge.energy:g} energy)")
 
-            if objective is not None and robot.position == objective.location:
+            if objective is not None and self._is_transport_artifact(objective):
+                if not objective.collected and robot.position == objective.location:
+                    self._collect_artifact(objective, robot, log, hostile_rooms)
+                elif objective.collected and robot.position == objective.delivery_location:
+                    self._deliver_artifact(objective, robot, log)
+            elif objective is not None and robot.position == objective.location:
                 objective.complete = True
                 self.score += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
@@ -908,7 +1085,8 @@ class World:
             f"Turn: {self.turn} | score: {self.score:g} | "
             f"objectives: {done}/{len(self.objectives)}\n"
             + "\n".join(
-                f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}, health {robot.health:g}"
+                f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}, "
+                f"health {robot.health:g}, cargo [{', '.join(robot.cargo_items) or 'empty'}]"
                 for robot in self.robots
             )
         )

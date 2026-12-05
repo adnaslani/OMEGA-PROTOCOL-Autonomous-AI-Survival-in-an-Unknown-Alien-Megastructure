@@ -143,7 +143,8 @@
       "energy": 10,
       "abilities": [
         "carry"
-      ]
+      ],
+      "cargo_capacity": 5
     }
   ],
   "objectives": [
@@ -152,7 +153,8 @@
       "kind": "artifact",
       "location": "F",
       "reward": 20,
-      "required_ability": "carry"
+      "required_ability": "carry",
+      "cargo_weight": 2
     },
     {
       "id": "O2",
@@ -195,6 +197,7 @@
       2
     ]
   },
+  "extraction_points": ["A"],
   "initially_known_edges": [
     [
       "A",

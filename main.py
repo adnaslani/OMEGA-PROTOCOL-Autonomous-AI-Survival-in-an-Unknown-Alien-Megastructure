@@ -36,6 +36,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     print("\nFinal state")
     print(world.summary())
+    delivered_artifacts = sum(
+        objective.kind == "artifact" and objective.complete
+        for objective in world.objectives
+    )
+    print(f"Artifacts delivered: {delivered_artifacts}")
     unresolved = [objective for objective in world.objectives if not objective.complete]
     if unresolved:
         print("Unresolved objectives:")
