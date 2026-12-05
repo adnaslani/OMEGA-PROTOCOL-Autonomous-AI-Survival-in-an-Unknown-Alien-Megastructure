@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import json
+import random
+import statistics
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.omega import World
+
+
+def build_variant(template: dict, seed: int) -> dict:
+    """Create a small deterministic variation while retaining the mission rules."""
+    rng = random.Random(seed)
+    data = copy.deepcopy(template)
+    rooms = list(data["graph"])
+    for robot in data["robots"]:
+        robot["position"] = rng.choice(rooms)
+        robot["energy"] = rng.randint(8, 14)
+        extra_abilities = rng.sample(["scan", "repair", "open_door"], k=rng.randint(0, 2))
+        robot["abilities"] = sorted(set(robot["abilities"]) | set(extra_abilities))
+    locations = {
+        "artifact": ["D", "E", "F"],
+        "repair": ["B", "C", "D"],
+        "scan": ["A", "B", "E"],
+    }
+    for objective in data["objectives"]:
+        candidates = locations.get(objective["kind"], rooms)
+        objective["location"] = rng.choice(candidates)
+    # Repeated work makes specialist task contention visible to both methods.
+    templates = [objective for objective in data["objectives"] if objective["kind"] != "artifact"]
+    for index, template_objective in enumerate(templates, start=1):
+        extra = copy.deepcopy(template_objective)
+        extra["id"] = f"B{index}"
+        extra["location"] = rng.choice(locations[extra["kind"]])
+        extra["reward"] = round(extra["reward"] * rng.uniform(0.55, 0.9), 2)
+        data["objectives"].append(extra)
+    return data
+
+
+def simulate(data: dict, strategy: str, max_turns: int) -> dict:
+    world = World(data, assignment_strategy=strategy)
+    started = time.perf_counter()
+    for _ in range(max_turns):
+        world.step()
+        if all(
+            objective.complete
+            or world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
+            for objective in world.objectives
+        ):
+            break
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    total = len(world.objectives)
+    completed = sum(objective.complete for objective in world.objectives)
+    return {
+        "mission_success": int(total > 0 and completed == total),
+        "objectives_completed": completed,
+        "objectives_total": total,
+        "objective_completion_rate": completed / total if total else 1.0,
+        "score": round(world.score, 4),
+        "turns": world.turn,
+        "energy_consumed": round(world.energy_consumed, 4),
+        "energy_recharged": round(world.energy_recharged, 4),
+        "blocked_moves": world.coordination_metrics["blocked_moves"],
+        "prevented_conflicts": world.coordination_metrics["prevented_conflicts"],
+        "robot_losses": world.hostile_metrics["robot_losses"],
+        "search_calls": world.search_metrics["calls"],
+        "expanded_nodes": world.search_metrics["expanded_nodes"],
+        "elapsed_ms": round(elapsed_ms, 4),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Compare assignment strategies across seeded full-mission variants."
+    )
+    parser.add_argument("--scenarios", type=int, default=20)
+    parser.add_argument("--seed", type=int, default=20261205)
+    parser.add_argument("--max-turns", type=int, default=30)
+    parser.add_argument(
+        "--scenario", type=Path, default=Path("data/scenario.json"),
+        help="mission scenario JSON (default: data/scenario.json)",
+    )
+    parser.add_argument(
+        "--output", type=Path, default=Path("benchmarks/results/mission_strategy.csv")
+    )
+    args = parser.parse_args()
+    if args.scenarios < 1 or args.max_turns < 1:
+        parser.error("--scenarios and --max-turns must be positive")
+
+    scenario_path = args.scenario if args.scenario.is_absolute() else ROOT / args.scenario
+    template = json.loads(scenario_path.read_text(encoding="utf-8"))
+    rows = []
+    results = {strategy: [] for strategy in ("greedy", "optimal")}
+    for index in range(args.scenarios):
+        seed = args.seed + index
+        variant = build_variant(template, seed)
+        for strategy in ("greedy", "optimal"):
+            metrics = simulate(variant, strategy, args.max_turns)
+            results[strategy].append(metrics)
+            rows.append({"scenario": index + 1, "seed": seed, "strategy": strategy, **metrics})
+
+    output = args.output if args.output.is_absolute() else ROOT / args.output
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"Wrote {len(rows)} runs ({args.scenarios} paired scenarios) to {output}")
+    for strategy, measurements in results.items():
+        success_rate = statistics.mean(row["mission_success"] for row in measurements) * 100
+        completion = statistics.mean(row["objective_completion_rate"] for row in measurements) * 100
+        score = statistics.mean(row["score"] for row in measurements)
+        turns = statistics.mean(row["turns"] for row in measurements)
+        elapsed = statistics.mean(row["elapsed_ms"] for row in measurements)
+        print(
+            f"{strategy}: mission success {success_rate:.1f}%, objectives {completion:.1f}%, "
+            f"mean score {score:.2f}, mean turns {turns:.2f}, mean runtime {elapsed:.2f} ms"
+        )
+
+
+if __name__ == "__main__":
+    main()

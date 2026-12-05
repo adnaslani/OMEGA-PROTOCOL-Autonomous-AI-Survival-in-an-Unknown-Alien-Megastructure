@@ -67,7 +67,10 @@ class Objective:
 
 
 class World:
-    def __init__(self, data: dict[str, Any]):
+    def __init__(self, data: dict[str, Any], *, assignment_strategy: str = "optimal"):
+        if assignment_strategy not in {"optimal", "greedy"}:
+            raise ValueError("assignment_strategy must be 'optimal' or 'greedy'")
+        self.assignment_strategy = assignment_strategy
         if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
             raise ValueError("scenario must contain a graph object")
         for room, edges in data["graph"].items():
@@ -828,6 +831,7 @@ class World:
         hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
         energy_to_charger, energy_next_hop, _ = self._energy_routes_to_chargers(hostile_rooms)
         assignments = self.assign(
+            strategy=self.assignment_strategy,
             _hostile_rooms=hostile_rooms,
             _energy_to_charger=energy_to_charger,
         )
