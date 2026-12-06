@@ -305,7 +305,9 @@ This measures the irreversible-action planning subproblem, not the entire produc
 
 ## Hostile machine behavior
 
-Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, damage, and a strategy. `pursuit` follows patrol waypoints until a living robot is detected, then follows a shortest-hop route to the nearest detected robot. `minimax` uses a cached, two-round zero-sum distance search: the robot maximizes separation and the hostile minimizes it. The simulation recalculates a minimax move after robots move; route planning avoids the selected move and its projected follow-up room. This is a shallow deterministic adversarial model; it does not use learning, probabilistic behavior, or combat/equipment choices. Hostiles attack robots that end a turn within attack range. Reports count predictions, projected threat rooms, minimax states, encounters, attacks, health, and losses.
+Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, damage, and a strategy. `pursuit` follows patrol waypoints until a living robot is detected, then follows a shortest-hop route to the nearest detected robot. `minimax` uses a cached, two-round zero-sum distance search: the robot maximizes separation and the hostile minimizes it. `probabilistic` samples between pursuit and patrol using `pursuit_probability` (0 to 1). The sample is reproducible from the scenario `seed`, turn, and hostile ID. For route safety, the planner includes both possible next moves and their nearby follow-up rooms, even though the simulation executes only the sampled behavior. Hostiles attack robots that end a turn within attack range. Reports count minimax states, sampled pursuit/patrol choices, encounters, attacks, health, and losses.
+
+Run the probabilistic hostile example with `python main.py data/probabilistic_hostile_scenario.json`. This is a fixed probability model, not online learning; adaptive behavior, MCTS, and combat/equipment choices are not implemented.
 
 Run the small hostile-response example with:
 
@@ -315,13 +317,13 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, robot-damage recovery and cached-task communication outages, and a shallow minimax hostile strategy. The automated suite currently contains 67 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
+Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, robot-damage recovery and cached-task communication outages, and shallow minimax plus seeded probabilistic hostile behavior. The automated suite currently contains 69 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
 
 The remaining scope is narrower than the full brief in these areas:
 
 - The joint mission-state search benchmark is a small bounded model; the production controller does not search the complete joint state of all robots, resources, map discoveries, hostiles, and objectives. It is a demonstration, not a full-system performance claim.
 - The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
-- Hostile minimax is limited to two rounds and deterministic movement. There is no learned or probabilistic hostile model.
+- Hostile minimax is limited to two rounds. The probabilistic strategy uses a fixed configured chance and seeded sampling; hostiles do not adapt their probabilities from observed robot behavior, and MCTS is not implemented.
 - Equipment is allocated once at setup; allocation of recovered resources is not implemented.
 - Dynamic events currently open/close connections, damage a robot, or interrupt task-command links; door-change replanning, damage recovery, and cached-task continuation/reconciliation have tests. Private local maps, decentralized movement conflict resolution, and events such as corridor collapse or reactor shutdown are not implemented.
 - Objective urgency/deadlines, local repair recovery, and all categories in the brief's scoring formula are modeled. Scoring weights are explicit defaults because the brief leaves them to the team; repair requires an active co-located robot with the repair ability.

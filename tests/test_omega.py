@@ -472,7 +472,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
             "hostiles": [{"id": "H1", "position": "A", "patrol": ["A", "B"]}],
         })
 
-        moves, predicted_rooms, _, _, second_step_rooms = world._hostile_moves()
+        moves, predicted_rooms, _, _, second_step_rooms, _ = world._hostile_moves()
 
         self.assertEqual(moves["H1"], "B")
         self.assertEqual(predicted_rooms, {"A", "B"})
@@ -505,6 +505,65 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         world.step()
 
         self.assertGreater(world.hostile_metrics["minimax_states"], 0)
+
+    def test_probabilistic_hostile_is_seeded_and_predicts_both_branches(self):
+        scenario = {
+            "seed": 451,
+            "graph": {
+                "A": [{"target": "B"}, {"target": "C"}],
+                "B": [{"target": "A"}, {"target": "D"}],
+                "C": [{"target": "A"}, {"target": "D"}],
+                "D": [{"target": "B"}, {"target": "C"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "B", "energy": 5}],
+            "objectives": [],
+            "hostiles": [{
+                "id": "H1", "position": "A", "patrol": ["A", "C"],
+                "detection_range": 3, "strategy": "probabilistic",
+                "pursuit_probability": 0.5,
+            }],
+        }
+        world = World(scenario)
+
+        first_prediction = world._hostile_moves()
+        repeated_prediction = world._hostile_moves()
+
+        self.assertEqual(first_prediction[0], repeated_prediction[0])
+        self.assertEqual(first_prediction[5], repeated_prediction[5])
+        self.assertEqual(first_prediction[0]["H1"], "B" if first_prediction[5]["H1"] == "pursuit" else "C")
+        self.assertTrue({"B", "C"}.issubset(first_prediction[1]))
+        self.assertTrue({"A", "D"}.issubset(first_prediction[4]))
+
+    def test_probabilistic_hostile_probability_extremes_and_live_metrics(self):
+        base = {
+            "graph": {
+                "A": [{"target": "B"}, {"target": "C"}],
+                "B": [{"target": "A"}, {"target": "D"}],
+                "C": [{"target": "A"}, {"target": "D"}],
+                "D": [{"target": "B"}, {"target": "C"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "B", "energy": 5}],
+            "objectives": [],
+        }
+        chase_world = World({
+            **base,
+            "hostiles": [{"id": "H1", "position": "A", "patrol": ["A", "C"],
+                          "detection_range": 3, "strategy": "probabilistic",
+                          "pursuit_probability": 1.0}],
+        })
+        patrol_world = World({
+            **base,
+            "hostiles": [{"id": "H1", "position": "A", "patrol": ["A", "C"],
+                          "detection_range": 3, "strategy": "probabilistic",
+                          "pursuit_probability": 0.0}],
+        })
+
+        self.assertEqual(chase_world._hostile_moves()[0]["H1"], "B")
+        self.assertEqual(patrol_world._hostile_moves()[0]["H1"], "C")
+        chase_world.step()
+        self.assertEqual(chase_world.hostile_metrics["probabilistic_decisions"], 1)
+        self.assertEqual(chase_world.hostile_metrics["probabilistic_pursuits"], 1)
+        self.assertEqual(chase_world.hostile_metrics["probabilistic_patrols"], 0)
 
     def test_example_runs_with_exploration_event_replanning_and_all_goals(self):
         scenario_path = Path(__file__).resolve().parents[1] / "data" / "scenario.json"

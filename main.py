@@ -102,6 +102,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Hostile predictions", str(world.hostile_metrics["predictions"])),
         ("Two-step threat rooms", str(world.hostile_metrics["two_step_threat_rooms"])),
         ("Minimax states", str(world.hostile_metrics["minimax_states"])),
+        ("Probabilistic hostile choices", f"{world.hostile_metrics['probabilistic_decisions']} total ({world.hostile_metrics['probabilistic_pursuits']} pursuit; {world.hostile_metrics['probabilistic_patrols']} patrol)"),
         ("Hostile encounters", str(world.hostile_metrics["encounters"])),
         ("Hostile attacks", str(world.hostile_metrics["attacks"])),
         ("Robots disabled", str(world.hostile_metrics["robot_losses"])),

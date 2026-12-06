@@ -1,0 +1,29 @@
+{
+  "seed": 13,
+  "graph": {
+    "A": [{"target": "B"}, {"target": "C"}],
+    "B": [{"target": "A"}, {"target": "D"}],
+    "C": [{"target": "A"}, {"target": "D"}],
+    "D": [{"target": "B"}, {"target": "C"}, {"target": "E"}],
+    "E": [{"target": "D"}, {"target": "F"}],
+    "F": [{"target": "E"}]
+  },
+  "robots": [
+    {"id": "R1", "role": "Scout", "position": "E", "energy": 8, "health": 100}
+  ],
+  "objectives": [
+    {"id": "O1", "kind": "signal", "location": "F", "reward": 10}
+  ],
+  "hostiles": [
+    {
+      "id": "H1",
+      "position": "A",
+      "patrol": ["A", "C"],
+      "detection_range": 5,
+      "attack_range": 0,
+      "damage": 10,
+      "strategy": "probabilistic",
+      "pursuit_probability": 0.55
+    }
+  ]
+}

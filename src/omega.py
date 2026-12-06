@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
+import hashlib
 import heapq
 import json
 import math
 from pathlib import Path
+import random
 from time import perf_counter_ns
 from typing import Any
 
@@ -75,6 +77,7 @@ class Hostile:
     damage: float = 10.0
     patrol_index: int = 0
     strategy: str = "pursuit"
+    pursuit_probability: float = 0.7
 
 
 @dataclass
@@ -109,6 +112,9 @@ class World:
         self.exploration_strategy = exploration_strategy
         if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
             raise ValueError("scenario must contain a graph object")
+        self.random_seed = data.get("seed", 0)
+        if not isinstance(self.random_seed, int) or isinstance(self.random_seed, bool):
+            raise ValueError("scenario seed must be an integer")
         for room, edges in data["graph"].items():
             if not isinstance(room, str) or not room:
                 raise ValueError("room names must be non-empty strings")
@@ -222,8 +228,17 @@ class World:
         for hostile in self.hostiles:
             if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
                 raise ValueError(f"hostile {hostile.id!r} references an unknown room")
-            if hostile.strategy not in {"pursuit", "minimax"}:
-                raise ValueError(f"hostile {hostile.id!r} strategy must be 'pursuit' or 'minimax'")
+            if hostile.strategy not in {"pursuit", "minimax", "probabilistic"}:
+                raise ValueError(
+                    f"hostile {hostile.id!r} strategy must be 'pursuit', 'minimax', or 'probabilistic'"
+                )
+            if (
+                not math.isfinite(hostile.pursuit_probability)
+                or not 0 <= hostile.pursuit_probability <= 1
+            ):
+                raise ValueError(
+                    f"hostile {hostile.id!r} pursuit_probability must be between 0 and 1"
+                )
             if (
                 not isinstance(hostile.detection_range, int)
                 or not isinstance(hostile.attack_range, int)
@@ -346,6 +361,9 @@ class World:
             "predictions": 0,
             "two_step_threat_rooms": 0,
             "minimax_states": 0,
+            "probabilistic_decisions": 0,
+            "probabilistic_pursuits": 0,
+            "probabilistic_patrols": 0,
             "encounters": 0,
             "attacks": 0,
             "robot_losses": 0,
@@ -843,13 +861,38 @@ class World:
         energy, route_cost, room = min(options)
         return room, energy, route_cost
 
-    def _hostile_moves(self) -> tuple[dict[str, str], set[str], set[str], dict[str, int], set[str]]:
+    def _probabilistic_hostile_roll(self, hostile: Hostile) -> float:
+        """Return a stable per-hostile, per-turn sample for reproducible missions."""
+        payload = f"{self.random_seed}:{self.turn}:{hostile.id}".encode("utf-8")
+        stable_seed = int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
+        return random.Random(stable_seed).random()
+
+    def _patrol_step(
+        self,
+        hostile: Hostile,
+        position: str,
+        predecessors: dict[str, str | None],
+    ) -> tuple[str, int, str | None]:
+        if not hostile.patrol:
+            return position, hostile.patrol_index, None
+        patrol_index = hostile.patrol_index
+        if position == hostile.patrol[patrol_index % len(hostile.patrol)]:
+            patrol_index = (patrol_index + 1) % len(hostile.patrol)
+        waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
+        route = self._reconstruct_true_path(waypoint, predecessors)
+        return (route[1] if route and len(route) > 1 else position), patrol_index, waypoint
+
+    def _hostile_moves(
+        self,
+    ) -> tuple[dict[str, str], set[str], set[str], dict[str, int], set[str], dict[str, str]]:
         started = perf_counter_ns()
         moves: dict[str, str] = {}
         pursuing_ids: set[str] = set()
         next_patrol_indices: dict[str, int] = {}
         second_step_rooms: set[str] = set()
         intent_targets: dict[str, str] = {}
+        possible_next_moves: dict[str, set[str]] = {}
+        probabilistic_choices: dict[str, str] = {}
         for hostile in self.hostiles:
             distances, predecessors = self._true_search(hostile.position)
             targets = []
@@ -861,37 +904,71 @@ class World:
                     targets.append((distance, robot.id, robot.position))
             target_room = min(targets)[2] if targets else None
             if target_room is not None:
-                intent_targets[hostile.id] = target_room
                 if hostile.strategy == "minimax":
+                    intent_targets[hostile.id] = target_room
                     selected, _responses, states = minimax_hostile_response(
                         self.graph, hostile.position, target_room, depth=2,
                         attack_range=hostile.attack_range,
                     )
                     moves[hostile.id] = selected
+                    possible_next_moves[hostile.id] = {selected}
                     self.hostile_metrics["minimax_states"] += states
                     pursuing_ids.add(hostile.id)
+                elif hostile.strategy == "probabilistic":
+                    pursuit_route = self._reconstruct_true_path(target_room, predecessors)
+                    pursuit_move = (
+                        pursuit_route[1]
+                        if pursuit_route and len(pursuit_route) > 1
+                        else hostile.position
+                    )
+                    patrol_move, patrol_index, waypoint = self._patrol_step(
+                        hostile, hostile.position, predecessors
+                    )
+                    possible_next_moves[hostile.id] = {pursuit_move, patrol_move}
+                    if self._probabilistic_hostile_roll(hostile) < hostile.pursuit_probability:
+                        moves[hostile.id] = pursuit_move
+                        intent_targets[hostile.id] = target_room
+                        pursuing_ids.add(hostile.id)
+                        probabilistic_choices[hostile.id] = "pursuit"
+                    else:
+                        moves[hostile.id] = patrol_move
+                        if waypoint is not None:
+                            intent_targets[hostile.id] = waypoint
+                            next_patrol_indices[hostile.id] = patrol_index
+                        probabilistic_choices[hostile.id] = "patrol"
                 else:
+                    intent_targets[hostile.id] = target_room
                     route = self._reconstruct_true_path(target_room, predecessors)
                     if route and len(route) > 1:
                         moves[hostile.id] = route[1]
                         pursuing_ids.add(hostile.id)
                     else:
                         moves[hostile.id] = hostile.position
+                    possible_next_moves[hostile.id] = {moves[hostile.id]}
             elif hostile.patrol:
-                patrol_index = hostile.patrol_index
-                if hostile.position == hostile.patrol[patrol_index % len(hostile.patrol)]:
-                    patrol_index = (patrol_index + 1) % len(hostile.patrol)
-                waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
-                intent_targets[hostile.id] = waypoint
-                next_patrol_indices[hostile.id] = patrol_index
-                route = self._reconstruct_true_path(waypoint, predecessors)
-                moves[hostile.id] = route[1] if route and len(route) > 1 else hostile.position
+                next_move, patrol_index, waypoint = self._patrol_step(
+                    hostile, hostile.position, predecessors
+                )
+                moves[hostile.id] = next_move
+                possible_next_moves[hostile.id] = {next_move}
+                if waypoint is not None:
+                    intent_targets[hostile.id] = waypoint
+                    next_patrol_indices[hostile.id] = patrol_index
             else:
                 moves[hostile.id] = hostile.position
+                possible_next_moves[hostile.id] = {hostile.position}
         # Plan routes against the hostile's two-turn reachability envelope. The
-        # second step follows the same currently selected pursuit/patrol target.
+        # probabilistic strategy protects against either first-step behavior.
         for hostile in self.hostiles:
             next_position = moves[hostile.id]
+            if hostile.id in probabilistic_choices:
+                for possible_position in possible_next_moves[hostile.id]:
+                    second_step_rooms.add(possible_position)
+                    second_step_rooms.update(
+                        edge.target for edge in self.graph.get(possible_position, [])
+                        if edge.open
+                    )
+                continue
             if next_position == hostile.position:
                 continue
             second_rooms = {
@@ -916,7 +993,17 @@ class World:
         self.planning_metrics["hostile_prediction_ms"] += (
             perf_counter_ns() - started
         ) / 1_000_000
-        return moves, set(moves.values()) | second_step_rooms, pursuing_ids, next_patrol_indices, second_step_rooms
+        possible_rooms = {
+            room for destinations in possible_next_moves.values() for room in destinations
+        }
+        return (
+            moves,
+            possible_rooms | second_step_rooms,
+            pursuing_ids,
+            next_patrol_indices,
+            second_step_rooms,
+            probabilistic_choices,
+        )
 
     def find_path(
         self,
@@ -1382,7 +1469,10 @@ class World:
         self.communication_metrics["offline_robot_turns"] += len(offline_robots)
         self._repair_damaged_robots(log)
         self._consider_irreversible_actions(log)
-        hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices, second_step_rooms = self._hostile_moves()
+        (
+            hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices,
+            second_step_rooms, probabilistic_choices,
+        ) = self._hostile_moves()
         self.hostile_metrics["predictions"] += len(hostile_moves)
         self.hostile_metrics["two_step_threat_rooms"] += len(second_step_rooms)
         hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
@@ -1650,11 +1740,25 @@ class World:
                 log.append(f"{robot.id}: returning to recharge at {target_room}")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
-        if any(hostile.strategy == "minimax" for hostile in self.hostiles):
-            # Hostiles act after robots: update their adversarial choice against
-            # the positions robots actually reached this turn.
-            hostile_moves, _, pursuing_ids, patrol_indices, _ = self._hostile_moves()
+        if any(
+            hostile.strategy in {"minimax", "probabilistic"}
+            for hostile in self.hostiles
+        ):
+            # Re-evaluate reactive behavior against the positions robots reached.
+            (
+                hostile_moves, _, pursuing_ids, patrol_indices, _,
+                probabilistic_choices,
+            ) = self._hostile_moves()
         for hostile in self.hostiles:
+            choice = probabilistic_choices.get(hostile.id)
+            if choice is not None:
+                metric = "probabilistic_pursuits" if choice == "pursuit" else "probabilistic_patrols"
+                self.hostile_metrics[metric] += 1
+                self.hostile_metrics["probabilistic_decisions"] += 1
+                log.append(
+                    f"HOSTILE {hostile.id} sampled {choice} "
+                    f"(pursuit probability {hostile.pursuit_probability:.0%})"
+                )
             next_room = hostile_moves.get(hostile.id, hostile.position)
             if next_room == hostile.position or next_room not in occupied_hostile_rooms:
                 if next_room != hostile.position:
