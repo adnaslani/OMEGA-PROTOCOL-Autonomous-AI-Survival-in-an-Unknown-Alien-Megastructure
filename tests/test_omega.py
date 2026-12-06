@@ -605,6 +605,30 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
         self.assertTrue(any("repaired scout" in event for event in events))
 
+    def test_damage_dynamic_event_triggers_local_robot_recovery(self):
+        world = World({
+            "graph": {"A": []},
+            "robots": [
+                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 3,
+                 "abilities": ["repair"]},
+                {"id": "scout", "role": "Scout", "position": "A", "energy": 0},
+            ],
+            "objectives": [],
+            "events": [{
+                "id": "ambush", "turn": 1, "type": "damage_robot",
+                "robot_id": "scout", "damage": 100,
+            }],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.robots[1].health, 25)
+        self.assertEqual(world.event_metrics["robots_damaged"], 1)
+        self.assertEqual(world.event_metrics["damage_received"], 100)
+        self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
+        self.assertTrue(any("EVENT ambush" in event for event in events))
+        self.assertTrue(any("repaired scout" in event for event in events))
+
 
 if __name__ == "__main__":
     unittest.main()

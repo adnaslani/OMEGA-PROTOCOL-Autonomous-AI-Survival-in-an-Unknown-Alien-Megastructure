@@ -93,7 +93,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Energy used", f"{world.energy_consumed:g}"),
         ("Energy recharged", f"{world.energy_recharged:g}"),
         ("Scans", f"{world.exploration_metrics['scans']} ({world.exploration_metrics['rooms_revealed']} new rooms found)"),
-        ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated"),
+        ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated; {world.event_metrics['robots_damaged']} robots damaged ({world.event_metrics['damage_received']:g} health)"),
         ("Permanent decisions", f"{world.irreversible_metrics['executed']} executed; {world.irreversible_metrics['declined']} declined"),
         ("Decision search", f"{world.irreversible_metrics['search_states']} states expanded; {world.irreversible_metrics['dominated_states']} dominated states pruned"),
         ("Equipment assigned", f"{world.equipment_metrics['assigned_items']} items ({world.equipment_metrics['total_weight']} weight; value {world.equipment_metrics['total_value']:g})"),

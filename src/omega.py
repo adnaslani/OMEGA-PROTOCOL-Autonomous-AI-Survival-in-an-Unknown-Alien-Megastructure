@@ -320,7 +320,12 @@ class World:
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
         self._last_planned_routes: dict[str, list[str]] = {}
-        self.event_metrics = {"applied": 0, "routes_invalidated": 0}
+        self.event_metrics = {
+            "applied": 0,
+            "routes_invalidated": 0,
+            "robots_damaged": 0,
+            "damage_received": 0.0,
+        }
         self.exploration_metrics = {"scans": 0, "rooms_revealed": 0}
         self.hostile_metrics = {
             "patrol_moves": 0,
@@ -553,6 +558,33 @@ class World:
             if event_id in self._applied_event_ids or event["turn"] > self.turn:
                 continue
             event_type = event["type"]
+            if event_type == "damage_robot":
+                robot_id = event.get("robot_id")
+                robot = next((item for item in self.robots if item.id == robot_id), None)
+                damage = event.get("damage")
+                if robot is None:
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} refers to an unknown robot"
+                    )
+                if not isinstance(damage, (int, float)) or not math.isfinite(damage) or damage <= 0:
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} damage must be finite and positive"
+                    )
+                health_before = robot.health
+                robot.health = max(0.0, robot.health - damage)
+                actual_damage = health_before - robot.health
+                if actual_damage > 0:
+                    self.event_metrics["robots_damaged"] += 1
+                    self.event_metrics["damage_received"] += actual_damage
+                    if health_before > 0 and robot.health == 0:
+                        self.hostile_metrics["robot_losses"] += 1
+                self.event_metrics["applied"] += 1
+                self._applied_event_ids.add(event_id)
+                messages.append(
+                    f"EVENT {event_id}: {robot.id} took {actual_damage:g} damage "
+                    f"({robot.health:g}/{robot.max_health:g} health)"
+                )
+                continue
             if event_type not in {"close_edge", "open_edge"}:
                 raise ValueError(f"Unsupported dynamic event type: {event_type}")
             source, target = event["source"], event["target"]

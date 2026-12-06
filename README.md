@@ -259,7 +259,7 @@ To demonstrate exploration on a fresh generated map, run:
 
 The demo starts with one scout and no known connections in a seeded 100-room map. It prints mapping progress every ten turns and the final room/link coverage. Choose a different deterministic map with `--seed 123` or compare the nearest-frontier baseline with `--strategy nearest`.
 
-Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge, invalidates navigation preprocessing when a link changes, and recalculates routes on the next planning pass. A test verifies that closing a route causes the robot to take an alternate route and still reach its objective. Probabilistic events and communication loss are not implemented.
+Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge, open_edge, and damage_robot. Link changes invalidate navigation preprocessing and cause routes to be recalculated on the next planning pass. A test verifies that closing a route causes the robot to take an alternate route and still reach its objective; another verifies that a damage event is logged and can trigger nearby repair recovery. Probabilistic events and communication loss are not implemented.
 
 ## Mission urgency, recovery, and scoring
 
@@ -311,7 +311,7 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, and a shallow minimax hostile strategy. The automated suite currently contains 63 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
+Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning and robot-damage recovery, and a shallow minimax hostile strategy. The automated suite currently contains 64 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
 
 The remaining scope is narrower than the full brief in these areas:
 
@@ -319,7 +319,7 @@ The remaining scope is narrower than the full brief in these areas:
 - The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
 - Hostile minimax is limited to two rounds and deterministic movement. There is no learned or probabilistic hostile model.
 - Equipment is allocated once at setup; allocation of recovered resources is not implemented.
-- Dynamic events currently open or close connections, and route-change replanning has a regression test. Communication failures and event types such as collapses or damage are not implemented.
+- Dynamic events currently open/close connections or damage a robot; door-change replanning and damage recovery have regression tests. Communication failures and events such as corridor collapse or reactor shutdown are not implemented.
 - Objective urgency/deadlines, local repair recovery, and all categories in the brief's scoring formula are modeled. Scoring weights are explicit defaults because the brief leaves them to the team; repair requires an active co-located robot with the repair ability.
 - A* versus Dijkstra measures path-search expansions, while the joint-state benchmark measures pruning in a bounded toy mission. Neither number represents a full-system state-space reduction percentage.
 
