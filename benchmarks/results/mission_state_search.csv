@@ -1,0 +1,5 @@
+horizon,mission_complete,turns,expanded_joint_states,generated_joint_actions,feasible_joint_actions,duplicate_states_pruned,unique_states,search_complete,search_space_reduction_pct
+1,0,1,1,9,6,1,5,1,44.44
+2,1,2,6,54,35,17,18,1,66.67
+3,1,2,6,54,35,17,18,1,66.67
+4,1,2,6,54,35,17,18,1,66.67

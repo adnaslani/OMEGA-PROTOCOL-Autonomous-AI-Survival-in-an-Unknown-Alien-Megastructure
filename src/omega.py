@@ -15,7 +15,10 @@ from typing import Any
 from src.decision_planning import (
     apply_recommended_irreversible_action,
     evaluate_irreversible_action,
+    IrreversibleActionEvaluation,
+    plan_irreversible_sequence,
 )
+from src.adversarial_planning import minimax_hostile_response
 from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
 from src.resource_allocation import dynamic_programming_allocation, greedy_allocation
 from src.task_allocation import greedy_assignment, maximum_weight_assignment
@@ -64,6 +67,7 @@ class Hostile:
     attack_range: int = 0
     damage: float = 10.0
     patrol_index: int = 0
+    strategy: str = "pursuit"
 
 
 @dataclass
@@ -159,7 +163,11 @@ class World:
             if not isinstance(action["choice_group"], str) or not action["choice_group"]:
                 raise ValueError("irreversible action choice_group must be a non-empty string")
         self._resolved_irreversible_groups: set[str] = set()
-        self.irreversible_metrics = {"evaluated": 0, "executed": 0, "declined": 0}
+        self.irreversible_metrics = {
+            "evaluated": 0, "executed": 0, "declined": 0,
+            "search_states": 0, "search_limit_hits": 0, "planned_actions": 0,
+            "generated_states": 0, "dominated_states": 0,
+        }
         self.objective_diagnostics: dict[str, dict[str, str]] = {}
         self.extraction_points = list(data.get("extraction_points", []))
         self.charging_stations = {
@@ -199,6 +207,8 @@ class World:
         for hostile in self.hostiles:
             if hostile.position not in room_names or any(room not in room_names for room in hostile.patrol):
                 raise ValueError(f"hostile {hostile.id!r} references an unknown room")
+            if hostile.strategy not in {"pursuit", "minimax"}:
+                raise ValueError(f"hostile {hostile.id!r} strategy must be 'pursuit' or 'minimax'")
             if (
                 not isinstance(hostile.detection_range, int)
                 or not isinstance(hostile.attack_range, int)
@@ -262,6 +272,7 @@ class World:
             "pursuit_moves": 0,
             "predictions": 0,
             "two_step_threat_rooms": 0,
+            "minimax_states": 0,
             "encounters": 0,
             "attacks": 0,
             "robot_losses": 0,
@@ -670,12 +681,21 @@ class World:
             target_room = min(targets)[2] if targets else None
             if target_room is not None:
                 intent_targets[hostile.id] = target_room
-                route = self._reconstruct_true_path(target_room, predecessors)
-                if route and len(route) > 1:
-                    moves[hostile.id] = route[1]
+                if hostile.strategy == "minimax":
+                    selected, _responses, states = minimax_hostile_response(
+                        self.graph, hostile.position, target_room, depth=2,
+                        attack_range=hostile.attack_range,
+                    )
+                    moves[hostile.id] = selected
+                    self.hostile_metrics["minimax_states"] += states
                     pursuing_ids.add(hostile.id)
                 else:
-                    moves[hostile.id] = hostile.position
+                    route = self._reconstruct_true_path(target_room, predecessors)
+                    if route and len(route) > 1:
+                        moves[hostile.id] = route[1]
+                        pursuing_ids.add(hostile.id)
+                    else:
+                        moves[hostile.id] = hostile.position
             elif hostile.patrol:
                 patrol_index = hostile.patrol_index
                 if hostile.position == hostile.patrol[patrol_index % len(hostile.patrol)]:
@@ -699,10 +719,18 @@ class World:
             }
             target = intent_targets.get(hostile.id)
             if target is not None:
-                _, predecessors = self._true_search(next_position)
-                route = self._reconstruct_true_path(target, predecessors)
-                if route and len(route) > 1:
-                    second_rooms = {route[1]}
+                if hostile.strategy == "minimax":
+                    projected, _, states = minimax_hostile_response(
+                        self.graph, next_position, target, depth=1,
+                        attack_range=hostile.attack_range,
+                    )
+                    second_rooms = {projected}
+                    self.hostile_metrics["minimax_states"] += states
+                else:
+                    _, predecessors = self._true_search(next_position)
+                    route = self._reconstruct_true_path(target, predecessors)
+                    if route and len(route) > 1:
+                        second_rooms = {route[1]}
             second_step_rooms.update(second_rooms)
         self.planning_metrics["hostile_prediction_ms"] += (
             perf_counter_ns() - started
@@ -781,6 +809,8 @@ class World:
         if _energy_to_charger is None:
             _energy_to_charger = self._energy_routes_to_chargers(_hostile_rooms)[0]
         trees = {}
+        targeted_assignment_search = len(self.graph) > 5000 and len(objectives) <= 4
+        targeted_route_cache: dict[tuple[str, str], SearchResult] = {}
         utilities = {}
         active_robots = [robot for robot in self.robots if robot.health > 0]
         compatible_robots: dict[str, list[Robot]] = defaultdict(list)
@@ -796,7 +826,7 @@ class World:
                 for objective in self.objectives
             )
             tree = trees.get(robot.position)
-            if tree is None:
+            if tree is None and not targeted_assignment_search:
                 tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=_hostile_rooms)
                 trees[robot.position] = tree
                 self.search_metrics["expanded_nodes"] += tree.expanded_nodes
@@ -852,7 +882,21 @@ class World:
                     delivery_energy = 0.0
                     delivery_cost = 0.0
 
-                route = tree.path_to(target_room)
+                if tree is not None:
+                    route = tree.path_to(target_room)
+                    route_cost = tree.distances.get(target_room, math.inf)
+                else:
+                    route_key = (robot.position, target_room)
+                    route_result = targeted_route_cache.get(route_key)
+                    if route_result is None:
+                        route_result = self.find_path(
+                            robot.position,
+                            target_room,
+                            forbidden_nodes=_hostile_rooms,
+                        )
+                        targeted_route_cache[route_key] = route_result
+                    route = route_result.path
+                    route_cost = route_result.total_cost
                 if route is None:
                     rejection_reasons[objective.id].append("no currently known safe route")
                     continue
@@ -887,7 +931,7 @@ class World:
                             f"current charge is {robot.energy:g} and no charging station is configured"
                         )
                     continue
-                route_cost = tree.distances[target_room] + delivery_cost
+                route_cost += delivery_cost
                 utilities[(robot.id, objective.id)] = (
                     objective.reward
                     - energy_weight * required_energy
@@ -1020,32 +1064,71 @@ class World:
             if group not in self._resolved_irreversible_groups:
                 pending_groups[group].append(action)
 
-        for group, actions in pending_groups.items():
-            options = []
-            eligible_robot_present = False
-            for action in actions:
-                for robot in self.robots:
-                    if robot.health <= 0 or robot.position != action["room"]:
-                        continue
-                    eligible_robot_present = True
-                    result = evaluate_irreversible_action(self, action, robot.id)
-                    self.irreversible_metrics["evaluated"] += 1
-                    if result.feasible and result.recommended:
-                        options.append((result.net_utility, action["id"], robot.id, action, result))
-
-            if not options:
-                if eligible_robot_present:
-                    self.irreversible_metrics["declined"] += 1
-                continue
-
-            _, _, robot_id, action, evaluation = max(options, key=lambda item: (item[0], item[1]))
-            apply_recommended_irreversible_action(self, action, robot_id, evaluation)
-            self._resolved_irreversible_groups.add(group)
-            self.irreversible_metrics["executed"] += 1
-            log.append(
-                f"DECISION {action['id']}: executed for estimated net value "
-                f"{evaluation.net_utility:+.2f}"
+        if pending_groups:
+            executable = {
+                action["id"]
+                for actions in pending_groups.values()
+                for action in actions
+                if any(
+                    robot.health > 0 and robot.position == action["room"]
+                    and (not action.get("required_ability")
+                         or action["required_ability"] in robot.capabilities)
+                    for robot in self.robots
+                )
+            }
+            if not executable:
+                self.planning_metrics["irreversible_evaluation_ms"] += (
+                    perf_counter_ns() - started
+                ) / 1_000_000
+                return
+            plan = plan_irreversible_sequence(
+                self,
+                list(pending_groups.values()),
+                executable_action_ids=executable,
+                horizon=3,
+                state_limit=5000,
             )
+            self.irreversible_metrics["evaluated"] += plan.evaluated_states
+            self.irreversible_metrics["search_states"] += plan.evaluated_states
+            self.irreversible_metrics["search_limit_hits"] += int(not plan.complete)
+            self.irreversible_metrics["generated_states"] += plan.generated_states
+            self.irreversible_metrics["dominated_states"] += plan.dominated_states
+            self.irreversible_metrics["planned_actions"] = max(
+                self.irreversible_metrics["planned_actions"], len(plan.action_ids)
+            )
+            if plan.action_ids and plan.net_utility > 0:
+                action_id, robot_id = plan.action_ids[0], plan.robot_ids[0]
+                action = next(
+                    action for actions in pending_groups.values() for action in actions
+                    if action["id"] == action_id
+                )
+                group = action["choice_group"]
+                projected = evaluate_irreversible_action(self, action, robot_id)
+                if not projected.feasible:
+                    self.irreversible_metrics["declined"] += 1
+                else:
+                    evaluation = IrreversibleActionEvaluation(
+                        action_id=action_id,
+                        feasible=True,
+                        recommended=True,
+                        immediate_utility=projected.immediate_utility,
+                        baseline_mission_utility=projected.baseline_mission_utility,
+                        projected_mission_utility=(
+                            projected.baseline_mission_utility + plan.net_utility
+                            - projected.immediate_utility
+                        ),
+                        net_utility=plan.net_utility,
+                        reason="positive value in bounded multi-action lookahead",
+                    )
+                    apply_recommended_irreversible_action(self, action, robot_id, evaluation)
+                    self._resolved_irreversible_groups.add(group)
+                    self.irreversible_metrics["executed"] += 1
+                    log.append(
+                        f"DECISION {action_id}: executed as first action in a "
+                        f"{len(plan.action_ids)}-action plan (net {plan.net_utility:+.2f})"
+                    )
+            elif executable:
+                self.irreversible_metrics["declined"] += 1
         self.planning_metrics["irreversible_evaluation_ms"] += (
             perf_counter_ns() - started
         ) / 1_000_000
@@ -1292,6 +1375,10 @@ class World:
                 log.append(f"{robot.id}: returning to recharge at {target_room}")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
+        if any(hostile.strategy == "minimax" for hostile in self.hostiles):
+            # Hostiles act after robots: update their adversarial choice against
+            # the positions robots actually reached this turn.
+            hostile_moves, _, pursuing_ids, patrol_indices, _ = self._hostile_moves()
         for hostile in self.hostiles:
             next_room = hostile_moves.get(hostile.id, hostile.position)
             if next_room == hostile.position or next_room not in occupied_hostile_rooms:

@@ -12,6 +12,6 @@
     {"id": "O1", "kind": "signal", "location": "D", "reward": 10}
   ],
   "hostiles": [
-    {"id": "H1", "position": "B", "patrol": ["B", "A"], "detection_range": 2, "attack_range": 0, "damage": 20}
+    {"id": "H1", "position": "B", "patrol": ["B", "A"], "detection_range": 2, "attack_range": 0, "damage": 20, "strategy": "minimax"}
   ]
 }

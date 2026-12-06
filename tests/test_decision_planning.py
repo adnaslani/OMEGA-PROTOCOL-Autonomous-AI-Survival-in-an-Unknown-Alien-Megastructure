@@ -1,10 +1,57 @@
 import unittest
 
-from src.decision_planning import evaluate_irreversible_action
+from src.decision_planning import evaluate_irreversible_action, plan_irreversible_sequence
 from src.omega import World
 
 
 class IrreversibleDecisionTests(unittest.TestCase):
+    def test_bounded_lookahead_finds_a_profitable_two_action_sequence(self):
+        world = World({
+            "initially_known_edges": [["A", "B"], ["B", "C"]],
+            "graph": {
+                "A": [{"target": "B", "open": False}],
+                "B": [{"target": "A", "open": False}, {"target": "C", "open": False}],
+                "C": [{"target": "B", "open": False}],
+            },
+            "robots": [{"id": "R1", "role": "Engineer", "position": "A", "energy": 10,
+                        "abilities": ["hack", "repair"]}],
+            "objectives": [{"id": "O1", "kind": "repair", "location": "C", "reward": 30,
+                            "required_ability": "repair"}],
+        })
+        groups = [[{
+            "id": "OPEN_AB", "room": "A", "required_ability": "hack",
+            "open_edges": [["A", "B"]], "energy_cost": 1,
+        }], [{
+            "id": "OPEN_BC", "room": "B", "required_ability": "hack",
+            "open_edges": [["B", "C"]], "energy_cost": 1,
+        }]]
+
+        plan = plan_irreversible_sequence(
+            world, groups, executable_action_ids={"OPEN_AB"}, horizon=2,
+        )
+
+        self.assertEqual(plan.action_ids, ("OPEN_AB", "OPEN_BC"))
+        self.assertGreater(plan.net_utility, 0)
+        self.assertTrue(plan.complete)
+        self.assertFalse(world.edge("A", "B").open)
+        self.assertFalse(world.edge("B", "C").open)
+
+    def test_lookahead_reports_when_search_reaches_its_state_limit(self):
+        world = World({
+            "graph": {"A": []},
+            "robots": [{"id": "R1", "role": "Engineer", "position": "A", "energy": 5}],
+            "objectives": [],
+        })
+        groups = [[{"id": f"A{i}", "room": "A", "reward": i} for i in range(5)]]
+
+        plan = plan_irreversible_sequence(
+            world, groups, executable_action_ids={"A0", "A1", "A2", "A3", "A4"},
+            horizon=3, state_limit=1,
+        )
+
+        self.assertFalse(plan.complete)
+        self.assertEqual(plan.evaluated_states, 1)
+
     def test_simulation_executes_best_recommended_action_from_a_choice_group(self):
         from pathlib import Path
         import json

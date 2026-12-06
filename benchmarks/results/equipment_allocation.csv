@@ -1,3 +1,3 @@
 strategy,total_value,total_weight,assigned_items,elapsed_ms
-greedy,1227.0,29,16,0.1964
-dynamic_programming,1291.0,32,17,267.7029
+greedy,1227.0,29,16,0.3117
+dynamic_programming,1291.0,32,17,605.8431

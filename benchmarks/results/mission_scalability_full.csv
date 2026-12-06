@@ -1,0 +1,2 @@
+rooms,robots,objectives,mission_complete,turns,elapsed_ms,peak_memory_bytes,expanded_nodes,search_calls
+100000,1,1,1,3,1011.174,25449835,33,9

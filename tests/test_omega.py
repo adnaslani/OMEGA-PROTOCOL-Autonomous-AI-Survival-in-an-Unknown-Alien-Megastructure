@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 
 from src.omega import Hostile, World
+from src.adversarial_planning import minimax_hostile_response
 
 
 def make_world(graph, robots=None, objectives=None):
@@ -121,6 +122,25 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.assignment_metrics["possible_pairs"], 2)
         self.assertEqual(world.assignment_metrics["candidate_pairs"], 1)
         self.assertEqual(world.assignment_metrics["candidate_pruning_pct"], 50)
+
+    def test_few_objective_assignment_stops_search_near_targets_on_large_map(self):
+        room_count = 6001
+        graph = {str(index): [] for index in range(room_count)}
+        for index in range(room_count - 1):
+            graph[str(index)].append({"target": str(index + 1)})
+            graph[str(index + 1)].append({"target": str(index)})
+        world = World({
+            "graph": graph,
+            "robots": [{"id": "R1", "role": "Scout", "position": "0", "energy": 10,
+                        "abilities": ["repair"]}],
+            "objectives": [{"id": "O1", "kind": "repair", "location": "3", "reward": 8,
+                            "required_ability": "repair"}],
+        })
+
+        assignments = world.assign()
+
+        self.assertEqual(assignments["R1"].id, "O1")
+        self.assertLess(world.search_metrics["expanded_nodes"], room_count)
 
     def test_reaching_objective_consumes_energy_and_adds_score(self):
         world = make_world(
@@ -453,6 +473,34 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(moves["H1"], "B")
         self.assertEqual(predicted_rooms, {"A", "B"})
         self.assertEqual(second_step_rooms, {"A"})
+
+    def test_minimax_hostile_chooses_shortest_forcing_response_and_reports_states(self):
+        graph = {
+            "A": [{"target": "B", "open": True}],
+            "B": [{"target": "A", "open": True}, {"target": "C", "open": True}],
+            "C": [{"target": "B", "open": True}, {"target": "D", "open": True}],
+            "D": [{"target": "C", "open": True}],
+        }
+
+        selected, responses, states = minimax_hostile_response(graph, "A", "D", depth=2)
+
+        self.assertEqual(selected, "B")
+        self.assertIn(selected, responses)
+        self.assertGreater(states, 0)
+
+    def test_minimax_strategy_runs_in_live_hostile_simulation(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}, {"target": "C"}],
+                      "C": [{"target": "B"}]},
+            "robots": [{"id": "R1", "role": "Scout", "position": "C", "energy": 4}],
+            "objectives": [],
+            "hostiles": [{"id": "H1", "position": "A", "strategy": "minimax",
+                           "detection_range": 3, "damage": 1}],
+        })
+
+        world.step()
+
+        self.assertGreater(world.hostile_metrics["minimax_states"], 0)
 
     def test_example_runs_with_exploration_event_replanning_and_all_goals(self):
         scenario_path = Path(__file__).resolve().parents[1] / "data" / "scenario.json"

@@ -18,6 +18,149 @@ class IrreversibleActionEvaluation:
     reason: str
 
 
+@dataclass(frozen=True)
+class IrreversiblePlan:
+    action_ids: tuple[str, ...]
+    robot_ids: tuple[str, ...]
+    net_utility: float
+    evaluated_states: int
+    complete: bool
+    generated_states: int = 0
+    dominated_states: int = 0
+
+
+def plan_irreversible_sequence(
+    world: Any,
+    action_groups: list[list[dict[str, Any]]],
+    *,
+    executable_action_ids: set[str],
+    horizon: int = 3,
+    state_limit: int = 5000,
+    energy_weight: float = 0.5,
+    route_cost_weight: float = 0.25,
+) -> IrreversiblePlan:
+    """Search short sequences of mutually exclusive permanent actions.
+
+    Only a first action that can execute now is considered; later actions may
+    require travel and are evaluated on cloned worlds. Search is bounded by
+    both depth and number of evaluated states and replans after each execution.
+    """
+    if horizon < 1 or state_limit < 1:
+        raise ValueError("horizon and state_limit must be positive")
+    if not math.isfinite(energy_weight) or energy_weight < 0:
+        raise ValueError("energy_weight must be finite and non-negative")
+    if not math.isfinite(route_cost_weight) or route_cost_weight < 0:
+        raise ValueError("route_cost_weight must be finite and non-negative")
+
+    baseline = deepcopy(world)
+    baseline.assign(strategy="optimal")
+    baseline_utility = baseline.assignment_metrics["total_utility"]
+    best_value = 0.0
+    best_actions: tuple[str, ...] = ()
+    best_robots: tuple[str, ...] = ()
+    evaluated = 0
+    generated = 0
+    dominated = 0
+    stopped = False
+    best_utility_by_state: dict[tuple[Any, ...], float] = {}
+
+    def state_key(current: Any, group_index: int, depth: int) -> tuple[Any, ...]:
+        return (
+            group_index,
+            depth,
+            tuple(sorted((room, edge.target, edge.known, edge.open)
+                         for room, edges in current.graph.items() for edge in edges)),
+            tuple(sorted((robot.id, robot.position, round(robot.energy, 6),
+                          round(robot.health, 6), tuple(sorted(robot.capabilities)),
+                          tuple(sorted(robot.cargo_items)), robot.equipment_capacity)
+                         for robot in current.robots)),
+            tuple(sorted((obj.id, obj.complete, obj.collected, obj.carrier_id,
+                          obj.delivery_location)
+                         for obj in current.objectives)),
+            tuple(sorted((hostile.id, hostile.position, hostile.patrol_index)
+                         for hostile in current.hostiles)),
+            tuple(sorted(current.discovered)),
+        )
+
+    def visit(
+        current: Any,
+        group_index: int,
+        depth: int,
+        accumulated: float,
+        action_ids: tuple[str, ...],
+        robot_ids: tuple[str, ...],
+    ) -> None:
+        nonlocal best_value, best_actions, best_robots, evaluated, generated, dominated, stopped
+        if evaluated >= state_limit:
+            stopped = True
+            return
+        generated += 1
+        key = state_key(current, group_index, depth)
+        previous_utility = best_utility_by_state.get(key)
+        if previous_utility is not None and previous_utility >= accumulated - 1e-12:
+            dominated += 1
+            return
+        best_utility_by_state[key] = accumulated
+        evaluated += 1
+        current.assign(strategy="optimal")
+        terminal = accumulated + current.assignment_metrics["total_utility"] - baseline_utility
+        if action_ids and terminal > best_value:
+            best_value, best_actions, best_robots = terminal, action_ids, robot_ids
+        if depth >= horizon or group_index >= len(action_groups) or stopped:
+            return
+
+        # Skipping a group is an explicit choice, allowing later actions alone.
+        visit(current, group_index + 1, depth, accumulated, action_ids, robot_ids)
+        if stopped:
+            return
+        for action in sorted(action_groups[group_index], key=lambda item: item["id"]):
+            if not action_ids and action["id"] not in executable_action_ids:
+                continue
+            for robot in current.robots:
+                required = action.get("required_ability")
+                if robot.health <= 0 or (required and required not in robot.capabilities):
+                    continue
+                route = current.find_path(robot.position, action["room"])
+                if route.path is None:
+                    continue
+                travel_energy = sum(
+                    current.edge(source, target).energy
+                    for source, target in zip(route.path, route.path[1:])
+                )
+                action_energy = action.get("energy_cost", 0.0)
+                total_energy = travel_energy + action_energy
+                if total_energy > robot.energy:
+                    continue
+                child = deepcopy(current)
+                child_robot = next(item for item in child.robots if item.id == robot.id)
+                child_robot.position = action["room"]
+                child_robot.energy -= total_energy
+                child.energy_consumed += total_energy
+                _apply_edge_effects(child, action)
+                child.invalidate_navigation_cache()
+                immediate = (
+                    float(action.get("reward", 0.0))
+                    - energy_weight * total_energy
+                    - route_cost_weight * route.total_cost
+                )
+                visit(
+                    child,
+                    group_index + 1,
+                    depth + 1,
+                    accumulated + immediate,
+                    action_ids + (action["id"],),
+                    robot_ids + (robot.id,),
+                )
+                if stopped:
+                    return
+
+    visit(deepcopy(world), 0, 0, 0.0, (), ())
+    return IrreversiblePlan(
+        best_actions, best_robots, best_value, evaluated, not stopped,
+        generated, dominated,
+    )
+
+
 def evaluate_irreversible_action(
     world: Any,
     action: dict[str, Any],
@@ -67,7 +210,7 @@ def evaluate_irreversible_action(
         raise ValueError(f"unknown robot {robot_id!r}")
     if robot.health <= 0:
         return _infeasible(action_id, "robot is disabled")
-    if required_ability and required_ability not in robot.abilities:
+    if required_ability and required_ability not in robot.capabilities:
         return _infeasible(action_id, f"robot lacks required ability {required_ability!r}")
 
     route_world = deepcopy(world)

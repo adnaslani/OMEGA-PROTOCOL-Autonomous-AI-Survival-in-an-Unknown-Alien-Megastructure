@@ -1,0 +1,4 @@
+groups,horizon,generated_states,expanded_states,dominated_states,state_reduction_pct,selected_plan_length,net_utility,search_complete
+4,3,16,14,2,12.5,1,18.5,1
+8,3,36,30,6,16.67,1,18.5,1
+12,3,56,46,10,17.86,1,18.5,1
