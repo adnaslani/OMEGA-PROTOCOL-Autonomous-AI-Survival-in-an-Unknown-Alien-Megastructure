@@ -169,7 +169,7 @@ For a graph with V rooms and E traversable connections, Dijkstra with a binary h
 
 ## Objective assignment and resource-aware optimization
 
-World.assign builds feasible robot/objective pairs using one Dijkstra shortest-path tree per distinct robot starting room. A pair is infeasible if the robot lacks the required ability, no known route exists, or its current energy cannot cover the route and required return reserve. Its utility is:
+World.assign builds feasible robot/objective pairs using shortest-path searches over the currently known safe map. It reuses a full Dijkstra tree when there are several objectives, and uses target-directed searches on maps over 5,000 rooms when at most four objectives remain, avoiding a full-graph traversal for each robot in that case. A pair is infeasible if the robot lacks the required ability, no known route exists, or its current energy cannot cover the route and required return reserve. Its utility is:
 
     reward - energy_weight * mission_energy - route_cost_weight * weighted_route_cost
 
@@ -189,7 +189,7 @@ Robots may set `max_energy` above their starting `energy`; if omitted, capacity 
 
 ## Equipment allocation
 
-Robots can declare an integer `equipment_capacity`, and a scenario can provide unique items in `equipment_pool`. Each item has a positive integer `weight` and a list of abilities in `grants`. At mission setup, a sparse multi-capacity dynamic program assigns each item to at most one robot, subject to that robot's capacity. Its value is based on the rewards of unfinished objectives that the item would make feasible for that robot. The chosen abilities join the robot's built-in capabilities for task assignment. `World.allocate_equipment(strategy="greedy")` selects the value-per-weight baseline for comparison. The exact DP is intended for small mission equipment pools; its state count depends on the product of robot capacities.
+Robots can declare an integer `equipment_capacity`, and a scenario can provide unique items in `equipment_pool`. Each item has a positive integer `weight` and a list of abilities in `grants`. At mission setup, a sparse multi-capacity dynamic program assigns each item to at most one robot, subject to that robot's capacity. Without an explicit item value, the estimate sums the rewards of unfinished objectives requiring abilities granted by the item; task assignment subsequently checks route and energy feasibility. The chosen abilities join the robot's built-in capabilities for task assignment. `World.allocate_equipment(strategy="greedy")` selects the value-per-weight baseline for comparison. The exact DP is intended for small mission equipment pools; its state count depends on the product of robot capacities.
 
 Try a robot that receives a repair kit for a mission that requires repair with:
 
@@ -225,7 +225,7 @@ For an integrated scalability measurement, run:
 
     python benchmarks/mission_scalability_benchmark.py
 
-This generates connected 100-, 1,000-, and 10,000-room maps and measures one full simulation turn, including assignment, routing, coordination, hostile prediction, and movement. Add `--include-extreme` to include a 100,000-room case. Runtime and traced peak memory are measured in separate runs. The CSV records elapsed time, peak memory, expanded search nodes, and feasible-versus-possible robot/objective pairs. Candidate-pair pruning measures feasibility filtering before matching; it is not a count of the combined mission state space. These bounded one-turn measurements test integrated scale but do not demonstrate full mission completion on huge maps.
+This generates connected 100-, 1,000-, and 10,000-room maps and measures one full simulation turn, including assignment, routing, coordination, hostile prediction, and movement. Add `--include-extreme` to include a 100,000-room case. Runtime and traced peak memory are measured in separate runs. The CSV records elapsed time, peak memory, expanded search nodes, and feasible-versus-possible robot/objective pairs. Candidate-pair pruning measures feasibility filtering before matching; it is not a count of the combined mission state space. Add `--complete-extreme` to also run a small 3-turn, one-robot/one-objective mission on a connected 100,000-room chain. This confirms that a complete mission can finish on that graph, but it is not evidence for a large extreme-scale workload.
 
 ## Multi-robot movement coordination
 
@@ -263,11 +263,17 @@ Run the irreversible-action example with:
 
     python benchmarks/irreversible_decision_demo.py
 
-The example prints a recommendation, immediate reward, projected future mission value, and estimated total benefit for each option. It contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. Each option is evaluated independently from the same starting state. During a live simulation, actions in the same `choice_group` are compared and the best positive-value option is executed when a capable robot is already at its action room. The simulator does not route robots to action rooms specifically. This is a deterministic one-step lookahead, not a full search over sequences of irreversible actions, and its recommendation depends on the configured utility weights and currently known map.
+The example prints a recommendation, immediate reward, projected future mission value, and estimated total benefit for each option. It contrasts a modest reward that opens a shorter route with a larger immediate reward that seals the only route to a valuable objective. The standalone example evaluates each option independently from the same starting state. During a live simulation, a bounded planner searches up to three compatible action groups ahead, accounting for map changes, robot position, and energy. It executes only the first action of a positive-value plan, and only when a capable robot is already at that action's room; the simulator does not route robots there specifically. Search is capped at 5,000 states per turn and replans after execution. The evaluation depends on configured utility weights and the currently known map.
+
+The planner tracks the map, robot resources and locations, objective status, cargo/equipment, hostile positions, and discovered rooms in its state key. A small benchmark for repeated action choices measures duplicate/dominance pruning:
+
+    python benchmarks/combined_state_space_benchmark.py
+
+This measures the irreversible-action planning subproblem, not the entire production mission state space.
 
 ## Hostile machine behavior
 
-Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, and damage. A machine follows its patrol until it detects a living robot, then pursues the closest detected robot along the true open map. Each turn the route planner treats the hostile's current and next rooms as unsafe and also blocks its projected second-step room along the current pursuit or patrol route (or its reachable one-step envelope when it has no route target). This is deterministic two-step threat projection with a fixed target; it does not implement minimax, learned behavior, combat choices, or hostile uncertainty. Hostiles attack robots that end a turn within attack range. Reports count predictions, projected second-step threat rooms, detection encounters per turn, attacks, health, and losses.
+Scenario JSON can include hostile machines with a starting room, patrol waypoints, detection range, attack range, damage, and a strategy. `pursuit` follows patrol waypoints until a living robot is detected, then follows a shortest-hop route to the nearest detected robot. `minimax` uses a cached, two-round zero-sum distance search: the robot maximizes separation and the hostile minimizes it. The simulation recalculates a minimax move after robots move; route planning avoids the selected move and its projected follow-up room. This is a shallow deterministic adversarial model; it does not use learning, probabilistic behavior, or combat/equipment choices. Hostiles attack robots that end a turn within attack range. Reports count predictions, projected threat rooms, minimax states, encounters, attacks, health, and losses.
 
 Run the small hostile-response example with:
 
@@ -277,9 +283,25 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-The previously partial requirements now have working examples, metrics, and regression tests for live irreversible-action execution, two-step hostile threat projection, dynamic-programming equipment assignment, search counts, replanning time, and robot movement collisions. The generated integrated benchmark completed one full turn on a 100,000-room graph in 14.1 seconds with approximately 103 MB peak traced memory on the recorded run. Results vary by computer and Python version.
+Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming equipment allocation, partial-map exploration comparison, bounded irreversible-action lookahead, and a shallow minimax hostile strategy. The automated suite currently contains 56 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
 
-Several claims remain deliberately narrower than the full project brief: irreversible actions use one-step utility evaluation and are only considered when a capable robot reaches their room; hostile behavior is deterministic two-step projection rather than minimax or learned adversarial planning; equipment is assigned once at setup; current reduction figures measure A* path expansions and feasible assignment-pair filtering, not the combined mission state space; and the 100,000-room experiment is one simulation turn, not a full completed mission. These are the remaining research/extension items if the rubric requires those broader versions.
+The remaining scope is narrower than the full brief in these areas:
+
+- The joint mission-state search benchmark is a small bounded model; the production controller does not search the complete joint state of all robots, resources, map discoveries, hostiles, and objectives.
+- The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
+- Hostile minimax is limited to two rounds and deterministic movement. There is no learned or probabilistic hostile model.
+- Equipment is allocated once at setup; recovered resources and branch-and-bound allocation are not implemented.
+- Dynamic events currently open or close connections. Communication failures, robot recovery after disablement, and event types such as collapses or damage are not implemented.
+- Objective urgency/deadlines and the complete scoring formula from the brief are not modeled. The displayed mission score sums objective and irreversible-action rewards; resource costs are used in assignment utility and reported as separate metrics.
+- A* versus Dijkstra measures path-search expansions, while the joint-state benchmark measures pruning in a bounded toy mission. Neither number represents a full-system state-space reduction percentage.
+
+Run the bounded joint mission-state experiment with:
+
+    python benchmarks/mission_state_search_benchmark.py
+
+It explores a two-robot example containing energy, health, task completion, visited rooms, and a hostile. Its percentage compares raw joint-action combinations with feasible and unique states; it is a controlled demonstration, not a reduction metric for the live controller.
+
+The basic simulation runs in the terminal. The brief says a basic 2D visualization is sufficient, but the required algorithmic work and experimental evidence take priority over a visual interface.
 
 ## Conflict-Based Search comparison
 
