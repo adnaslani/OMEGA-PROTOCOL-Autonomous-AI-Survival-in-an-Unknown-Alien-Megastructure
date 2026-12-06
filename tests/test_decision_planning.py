@@ -65,7 +65,7 @@ class IrreversibleDecisionTests(unittest.TestCase):
         self.assertTrue(world.edge("B", "C").open)
         self.assertTrue(world.edge("A", "D").open)
         self.assertEqual(world.irreversible_metrics["executed"], 1)
-        self.assertEqual(world.score, 2)
+        self.assertEqual(world.mission_rewards, 2)
 
     def test_recommends_opening_route_when_it_enables_a_valuable_objective(self):
         world = World({

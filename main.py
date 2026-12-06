@@ -88,6 +88,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             print(f"  - {objective.id}: {diagnostic['status']} — {diagnostic['reason']}")
     print_section("Performance summary")
+    score = world.score_breakdown
     print_facts([
         ("Energy used", f"{world.energy_consumed:g}"),
         ("Energy recharged", f"{world.energy_recharged:g}"),
@@ -102,6 +103,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Hostile encounters", str(world.hostile_metrics["encounters"])),
         ("Hostile attacks", str(world.hostile_metrics["attacks"])),
         ("Robots disabled", str(world.hostile_metrics["robot_losses"])),
+        ("Repairs / robots recovered", f"{world.recovery_metrics['repairs']} / {world.recovery_metrics['robots_recovered']}"),
+        ("Score: mission rewards", f"+{score['mission_rewards']:.2f}"),
+        ("Score: exploration", f"+{score['exploration_rewards']:.2f}"),
+        ("Score: survival", f"+{score['survival_rewards']:.2f}"),
+        ("Score: energy penalty", f"-{score['energy_penalties']:.2f}"),
+        ("Score: robot loss penalty", f"-{score['robot_loss_penalties']:.2f}"),
+        ("Score: mission failures", f"-{score['mission_failure_penalties']:.2f}"),
+        ("Score: computation", f"-{score['computational_cost_penalties']:.2f}"),
         ("Blocked moves", str(world.coordination_metrics["blocked_moves"])),
         ("Conflicts avoided", str(world.coordination_metrics["prevented_conflicts"])),
         ("Actual collisions", str(world.coordination_metrics["actual_collisions"])),

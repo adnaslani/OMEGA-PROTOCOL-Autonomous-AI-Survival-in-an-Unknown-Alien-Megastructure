@@ -291,7 +291,7 @@ def apply_recommended_irreversible_action(
     energy_cost = float(action.get("energy_cost", 0.0))
     robot.energy -= energy_cost
     world.energy_consumed += energy_cost
-    world.score += float(action.get("reward", 0.0))
+    world.mission_rewards += float(action.get("reward", 0.0))
     _apply_edge_effects(world, action)
     world.invalidate_navigation_cache()
     return evaluation

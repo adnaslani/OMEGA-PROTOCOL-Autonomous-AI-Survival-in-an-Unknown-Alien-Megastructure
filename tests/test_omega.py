@@ -151,7 +151,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         events = world.step()
         self.assertEqual(world.robots[0].position, "B")
         self.assertEqual(world.robots[0].energy, 2)
-        self.assertEqual(world.score, 7)
+        self.assertEqual(world.mission_rewards, 7)
         self.assertTrue(world.objectives[0].complete)
         self.assertTrue(any("completed" in event for event in events))
 
@@ -209,7 +209,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
             objectives=[{"id": "O1", "kind": "scan", "location": "A", "reward": 4, "required_ability": "scan"}],
         )
         world.step()
-        self.assertEqual(world.score, 4)
+        self.assertEqual(world.mission_rewards, 4)
         self.assertTrue(world.objectives[0].complete)
         self.assertEqual(world.robots[0].position, "A")
 
@@ -235,7 +235,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.coordination_metrics["yield_moves"], 1)
         world.step()
         self.assertTrue(world.objectives[0].complete)
-        self.assertEqual(world.score, 10)
+        self.assertEqual(world.mission_rewards, 10)
 
     def test_scan_reveals_only_adjacent_unknown_links_and_costs_energy(self):
         world = World({
@@ -386,8 +386,12 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         events = world.step()
         self.assertFalse(world.edge("B", "C").open)
         self.assertEqual(world.event_metrics["routes_invalidated"], 1)
+        self.assertEqual(world._last_planned_routes["R1"], ["B", "A", "D", "C"])
         self.assertEqual(world.robots[0].position, "A")
         self.assertTrue(any("EVENT close-B-C" in event for event in events))
+        world.step()
+        world.step()
+        self.assertTrue(world.objectives[0].complete)
 
     def test_hostile_pursues_nearest_detected_robot(self):
         world = World({
@@ -512,7 +516,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
             if all(objective.complete for objective in world.objectives):
                 break
         self.assertTrue(all(objective.complete for objective in world.objectives))
-        self.assertEqual(world.score, 40)
+        self.assertEqual(world.mission_rewards, 40)
         self.assertGreater(world.exploration_metrics["scans"], 0)
         self.assertGreater(world.event_metrics["applied"], 0)
         self.assertGreater(world.event_metrics["routes_invalidated"], 0)
@@ -528,6 +532,78 @@ class AssignmentAndSimulationTests(unittest.TestCase):
 
         self.assertEqual(world.planning_metrics["turns"], 1)
         self.assertGreater(world.average_replanning_time_ms, 0)
+
+    def test_urgent_objective_wins_assignment_over_equal_reward_baseline(self):
+        world = make_world(
+            {"A": [{"target": "B"}, {"target": "C"}], "B": [], "C": []},
+            robots=[{"id": "R1", "role": "Scout", "position": "A", "energy": 5}],
+            objectives=[
+                {"id": "routine", "kind": "repair", "location": "B", "reward": 10},
+                {"id": "urgent", "kind": "repair", "location": "C", "reward": 10,
+                 "urgency": 1.0},
+            ],
+        )
+        self.assertEqual(world.assign()["R1"].id, "urgent")
+
+    def test_nearer_deadline_increases_assignment_utility(self):
+        world = make_world(
+            {"A": [{"target": "B"}, {"target": "C"}], "B": [], "C": []},
+            robots=[{"id": "R1", "role": "Engineer", "position": "A", "energy": 5}],
+            objectives=[
+                {"id": "later", "kind": "repair", "location": "B", "reward": 10,
+                 "deadline": 10},
+                {"id": "soon", "kind": "repair", "location": "C", "reward": 10,
+                 "deadline": 2},
+            ],
+        )
+        self.assertEqual(world.assign()["R1"].id, "soon")
+
+    def test_score_uses_all_project_formula_components(self):
+        world = World({
+            "graph": {"A": [{"target": "B", "known": False}], "B": []},
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 5}],
+            "objectives": [{"id": "O1", "kind": "repair", "location": "B", "reward": 20}],
+        })
+        world.scoring_weights = {
+            "mission_reward_multiplier": 1,
+            "exploration_per_room": 3, "survival_per_robot": 10,
+            "energy_per_unit": 0.5, "robot_loss": 7,
+            "mission_failure": 11, "search_state_per_1000": 2,
+        }
+        world.mission_rewards = 20
+        world.discovered.add("B")
+        world.robots[0].health = 0
+        world.energy_consumed = 5
+        world.search_metrics["expanded_nodes"] = 1000
+
+        self.assertEqual(world.score_breakdown, {
+            "mission_rewards": 20, "exploration_rewards": 3,
+            "survival_rewards": 0.0, "energy_penalties": 2.5,
+            "robot_loss_penalties": 7, "mission_failure_penalties": 11,
+            "computational_cost_penalties": 2,
+        })
+        self.assertEqual(world.score, 0.5)
+
+    def test_repair_capable_robot_recovers_a_disabled_teammate(self):
+        world = make_world(
+            {"A": []},
+            robots=[
+                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 3,
+                 "abilities": ["repair"]},
+                {"id": "scout", "role": "Scout", "position": "A", "energy": 0,
+                 "health": 0},
+            ],
+            objectives=[],
+        )
+
+        events = world.step()
+
+        self.assertEqual(world.robots[1].health, 25)
+        self.assertEqual(world.robots[0].energy, 2)
+        self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
+        self.assertTrue(any("repaired scout" in event for event in events))
 
 
 if __name__ == "__main__":

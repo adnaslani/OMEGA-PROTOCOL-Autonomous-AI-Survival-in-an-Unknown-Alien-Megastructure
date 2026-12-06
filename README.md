@@ -181,7 +181,7 @@ Run the assignment benchmark:
 
 It measures small, medium, large, and extreme robot/objective counts and writes results to benchmarks/results/task_allocation.csv. The seeded utility matrix includes a constructed contention case where greedy takes utility 100 and leaves a specialist with utility 1, while Hungarian assigns utilities 99 and 98 for a team total of 197. Private objectives for the remaining robots keep the assignment workload scalable. In the recorded run, total utility was 161 versus 257 (small), 549 versus 645 (medium), 1,496 versus 1,592 (large), and 5,565 versus 5,661 (extreme), greedy versus Hungarian. On the extreme 100-robot/2,000-objective matrix, Hungarian took about 191 ms versus 46 ms for greedy. These scores come from a deliberately constructed synthetic matrix, not a full mission simulation. The experiment checks that the optimal result is never worse than greedy on the same matrix. It measures the assignment solver separately from route discovery; World.assign also performs the per-robot Dijkstra searches needed to build feasible candidates.
 
-For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. Cargo capacity is enforced as a feasibility constraint; the utility model does not yet include deadlines or equipment allocation.
+For R robots and O objectives, the rectangular Hungarian solver takes O(R^2(O + R)) time and O(R(O + R)) matrix space. Route discovery takes O(R(E + V) log V) in the worst case, reduced when robots share starting rooms. Greedy assignment takes O(R O) time after candidate utilities are computed. Cargo capacity is enforced as a feasibility constraint. Assignment utility also adds `5 * urgency` (urgency ranges from 0 to 1) and a deadline-pressure bonus of `5 / (1 + max(0, slack))`, where slack is the deadline turn minus the current turn and estimated travel turns. A deadline is a priority signal, not a hard cutoff: overdue objectives remain assignable. These weights can be overridden in `World.assign`; equipment remains a separate setup allocation.
 
 ## Energy reserve and recharging
 
@@ -253,7 +253,29 @@ To demonstrate exploration on a fresh generated map, run:
 
 The demo starts with one scout and no known connections in a seeded 100-room map. It prints mapping progress every ten turns and the final room/link coverage. Choose a different deterministic map with `--seed 123` or compare the nearest-frontier baseline with `--strategy nearest`.
 
-Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge. Probabilistic events and communication loss are not implemented.
+Dynamic event input is a deterministic schedule in the scenario JSON. The current event handler supports close_edge and open_edge, invalidates navigation preprocessing when a link changes, and recalculates routes on the next planning pass. A test verifies that closing a route causes the robot to take an alternate route and still reach its objective. Probabilistic events and communication loss are not implemented.
+
+## Mission urgency, recovery, and scoring
+
+Each objective may define `urgency` from 0 to 1 and an optional positive integer `deadline` turn. Assignment utility includes the urgency and deadline-pressure bonuses described in the assignment section. Urgency and deadlines affect which feasible objective is preferred; they do not override ability, route, cargo, or energy feasibility checks.
+
+A living robot with the `repair` ability can restore up to 25 health to one damaged robot in the same room at the start of a turn, at a cost of 1 energy. This can revive a disabled robot from zero health. Scenario fields `repair_amount` and `repair_energy` can change these defaults. Repairs are local and require a capable teammate and enough energy; remote repair and recovery of destroyed hardware are not modeled.
+
+The final score follows the project brief's categories. Since the brief does not prescribe numeric weights, the implementation defines transparent defaults that can be overridden with a `scoring` object in scenario JSON:
+
+```text
+score = 1.0 * mission rewards
+      + 0.25 * newly discovered rooms
+      + 10 * surviving robot fraction
+      - 0.1 * energy consumed
+      - 25 * disabled robots
+      - 10 * incomplete objectives
+      - 0.1 * (search states / 1,000)
+```
+
+Scenario overrides use the keys `mission_reward_multiplier`, `exploration_per_room`, `survival_per_robot`, `energy_per_unit`, `robot_loss`, `mission_failure`, and `search_state_per_1000` under `scoring`. Objective fields are `urgency` and `deadline`.
+
+Mission rewards use objective and irreversible-action reward values. A robot recovered above zero health is not counted as a loss. Search-state cost combines expanded navigation nodes, minimax states, and irreversible-planning states; runtime and memory remain reported measurements rather than machine-dependent score terms. `score_breakdown` exposes every component, and the terminal summary prints them separately. The score is a current mission-state score until the simulation stops.
 
 ## Irreversible action evaluation
 
@@ -283,7 +305,7 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming equipment allocation, partial-map exploration comparison, bounded irreversible-action lookahead, and a shallow minimax hostile strategy. The automated suite currently contains 56 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
+Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming equipment allocation, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, and a shallow minimax hostile strategy. The automated suite currently contains 60 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
 
 The remaining scope is narrower than the full brief in these areas:
 
@@ -291,8 +313,8 @@ The remaining scope is narrower than the full brief in these areas:
 - The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
 - Hostile minimax is limited to two rounds and deterministic movement. There is no learned or probabilistic hostile model.
 - Equipment is allocated once at setup; recovered resources and branch-and-bound allocation are not implemented.
-- Dynamic events currently open or close connections. Communication failures, robot recovery after disablement, and event types such as collapses or damage are not implemented.
-- Objective urgency/deadlines and the complete scoring formula from the brief are not modeled. The displayed mission score sums objective and irreversible-action rewards; resource costs are used in assignment utility and reported as separate metrics.
+- Dynamic events currently open or close connections, and route-change replanning has a regression test. Communication failures and event types such as collapses or damage are not implemented.
+- Objective urgency/deadlines, local repair recovery, and all categories in the brief's scoring formula are modeled. Scoring weights are explicit defaults because the brief leaves them to the team; repair requires an active co-located robot with the repair ability.
 - A* versus Dijkstra measures path-search expansions, while the joint-state benchmark measures pruning in a bounded toy mission. Neither number represents a full-system state-space reduction percentage.
 
 Run the bounded joint mission-state experiment with:

@@ -48,10 +48,13 @@ class Robot:
     equipment_capacity: int = 0
     equipment: list[str] = field(default_factory=list)
     equipment_abilities: list[str] = field(default_factory=list)
+    max_health: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
             self.max_energy = self.energy
+        if self.max_health is None:
+            self.max_health = max(100.0, self.health)
 
     @property
     def capabilities(self) -> set[str]:
@@ -82,6 +85,8 @@ class Objective:
     collected: bool = False
     carrier_id: str | None = None
     delivery_location: str | None = None
+    urgency: float = 0.0
+    deadline: int | None = None
 
 
 class World:
@@ -195,6 +200,12 @@ class World:
             if not math.isfinite(robot.health) or robot.health < 0:
                 raise ValueError(f"robot {robot.id!r} health must be finite and non-negative")
             if (
+                not math.isfinite(robot.max_health)
+                or robot.max_health <= 0
+                or robot.health > robot.max_health
+            ):
+                raise ValueError(f"robot {robot.id!r} max_health must be finite, positive, and at least current health")
+            if (
                 robot.max_energy is None
                 or not math.isfinite(robot.max_energy)
                 or robot.max_energy < robot.energy
@@ -223,6 +234,15 @@ class World:
                 raise ValueError(f"objective {objective.id!r} is in an unknown room")
             if not math.isfinite(objective.reward):
                 raise ValueError(f"objective {objective.id!r} reward must be finite")
+            if (
+                not math.isfinite(objective.urgency)
+                or not 0 <= objective.urgency <= 1
+            ):
+                raise ValueError(f"objective {objective.id!r} urgency must be between 0 and 1")
+            if objective.deadline is not None and (
+                not isinstance(objective.deadline, int) or objective.deadline < 1
+            ):
+                raise ValueError(f"objective {objective.id!r} deadline must be a positive turn number")
             if not math.isfinite(objective.cargo_weight) or objective.cargo_weight <= 0:
                 raise ValueError(f"objective {objective.id!r} cargo_weight must be finite and positive")
             if objective.collected and objective.carrier_id not in {robot.id for robot in self.robots}:
@@ -242,7 +262,7 @@ class World:
             if not math.isfinite(rate) or rate <= 0:
                 raise ValueError("charging station rate must be finite and positive")
         self.turn = 0
-        self.score = 0.0
+        self.mission_rewards = 0.0
         robot_starts = {robot.position for robot in self.robots}
         visible_endpoints = {
             endpoint
@@ -256,6 +276,37 @@ class World:
             | robot_starts
             | visible_endpoints
         )
+        self._initial_discovered = set(self.discovered)
+        raw_scoring_weights = data.get("scoring", {})
+        if not isinstance(raw_scoring_weights, dict):
+            raise ValueError("scoring must be an object of non-negative weights")
+        self.scoring_weights = {
+            "mission_reward_multiplier": 1.0,
+            "exploration_per_room": 0.25,
+            "survival_per_robot": 10.0,
+            "energy_per_unit": 0.1,
+            "robot_loss": 25.0,
+            "mission_failure": 10.0,
+            "search_state_per_1000": 0.1,
+            **raw_scoring_weights,
+        }
+        allowed_score_weights = {
+            "mission_reward_multiplier",
+            "exploration_per_room", "survival_per_robot", "energy_per_unit",
+            "robot_loss", "mission_failure", "search_state_per_1000",
+        }
+        if set(self.scoring_weights) != allowed_score_weights or any(
+            not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight < 0
+            for weight in self.scoring_weights.values()
+        ):
+            raise ValueError("scoring weights must contain valid non-negative values for every scoring category")
+        self.repair_energy = float(data.get("repair_energy", 1.0))
+        self.repair_amount = float(data.get("repair_amount", 25.0))
+        if not math.isfinite(self.repair_energy) or self.repair_energy < 0:
+            raise ValueError("repair_energy must be finite and non-negative")
+        if not math.isfinite(self.repair_amount) or self.repair_amount <= 0:
+            raise ValueError("repair_amount must be finite and positive")
+        self.recovery_metrics = {"repairs": 0, "robots_recovered": 0, "health_restored": 0.0}
         self.scan_energy = float(data.get("scan_energy", 1.0))
         if not math.isfinite(self.scan_energy) or self.scan_energy < 0:
             raise ValueError("scan_energy must be finite and non-negative")
@@ -639,7 +690,7 @@ class World:
         objective.carrier_id = None
         if objective.id in robot.cargo_items:
             robot.cargo_items.remove(objective.id)
-        self.score += objective.reward
+        self.mission_rewards += objective.reward
         log.append(f"{robot.id}: delivered {objective.id} at {robot.position}")
         log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
 
@@ -787,6 +838,8 @@ class World:
         strategy: str = "optimal",
         energy_weight: float = 0.5,
         route_cost_weight: float = 0.25,
+        urgency_weight: float = 5.0,
+        deadline_weight: float = 5.0,
         _hostile_rooms: set[str] | None = None,
         _energy_to_charger: dict[str, float] | None = None,
     ) -> dict[str, Objective]:
@@ -798,8 +851,12 @@ class World:
         if (
             not math.isfinite(energy_weight)
             or not math.isfinite(route_cost_weight)
+            or not math.isfinite(urgency_weight)
+            or not math.isfinite(deadline_weight)
             or energy_weight < 0
             or route_cost_weight < 0
+            or urgency_weight < 0
+            or deadline_weight < 0
         ):
             raise ValueError("assignment penalty weights must be finite and non-negative")
         objectives = [objective for objective in self.objectives if not objective.complete]
@@ -932,10 +989,21 @@ class World:
                         )
                     continue
                 route_cost += delivery_cost
+                deadline_bonus = 0.0
+                if objective.deadline is not None:
+                    estimated_turns = max(1, len(route) - 1)
+                    if transport_artifact and not objective.collected:
+                        # Approximate delivery turns from the already-computed
+                        # delivery cost without another graph search per pair.
+                        estimated_turns += math.ceil(delivery_cost)
+                    slack = objective.deadline - self.turn - estimated_turns
+                    deadline_bonus = deadline_weight / (1 + max(0, slack))
                 utilities[(robot.id, objective.id)] = (
                     objective.reward
                     - energy_weight * required_energy
                     - route_cost_weight * route_cost
+                    + urgency_weight * objective.urgency
+                    + deadline_bonus
                 )
 
         forced_assignments = {
@@ -1137,6 +1205,7 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
+        self._repair_damaged_robots(log)
         self._consider_irreversible_actions(log)
         hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices, second_step_rooms = self._hostile_moves()
         self.hostile_metrics["predictions"] += len(hostile_moves)
@@ -1172,7 +1241,7 @@ class World:
                         self._collect_artifact(objective, robot, log, hostile_rooms)
                     continue
                 objective.complete = True
-                self.score += objective.reward
+                self.mission_rewards += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
                 objective = None
                 if "scan" in robot.capabilities:
@@ -1367,7 +1436,7 @@ class World:
                     self._deliver_artifact(objective, robot, log)
             elif objective is not None and robot.position == objective.location:
                 objective.complete = True
-                self.score += objective.reward
+                self.mission_rewards += objective.reward
                 log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
             elif task_kind == "exploration":
                 log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
@@ -1418,6 +1487,84 @@ class World:
                 f"health {robot.health:g}, cargo [{', '.join(robot.cargo_items) or 'empty'}]"
                 for robot in self.robots
             )
+        )
+
+    def _repair_damaged_robots(self, log: list[str]) -> None:
+        """Allow an active repair-capable robot to restore one co-located unit."""
+        repairers = sorted(
+            (robot for robot in self.robots if robot.health > 0 and "repair" in robot.capabilities),
+            key=lambda robot: robot.id,
+        )
+        already_repaired: set[str] = set()
+        for repairer in repairers:
+            if repairer.energy < self.repair_energy:
+                continue
+            targets = [
+                robot for robot in self.robots
+                if robot.id not in already_repaired
+                and robot.position == repairer.position
+                and robot.health < robot.max_health
+            ]
+            if not targets:
+                continue
+            target = min(targets, key=lambda robot: (robot.health / robot.max_health, robot.id))
+            was_disabled = target.health <= 0
+            restored = min(self.repair_amount, target.max_health - target.health)
+            target.health += restored
+            repairer.energy -= self.repair_energy
+            self.energy_consumed += self.repair_energy
+            already_repaired.add(target.id)
+            self.recovery_metrics["repairs"] += 1
+            self.recovery_metrics["health_restored"] += restored
+            if was_disabled:
+                self.recovery_metrics["robots_recovered"] += 1
+            log.append(
+                f"{repairer.id}: repaired {target.id} (+{restored:g} health, "
+                f"-{self.repair_energy:g} energy)"
+            )
+
+    @property
+    def score_breakdown(self) -> dict[str, float]:
+        """Return the explicit project score components for the current mission state."""
+        alive = sum(robot.health > 0 for robot in self.robots)
+        total = len(self.robots)
+        completed = sum(objective.complete for objective in self.objectives)
+        failed = len(self.objectives) - completed
+        search_states = (
+            self.search_metrics["expanded_nodes"]
+            + self.hostile_metrics["minimax_states"]
+            + self.irreversible_metrics["search_states"]
+        )
+        weights = self.scoring_weights
+        return {
+            "mission_rewards": self.mission_rewards,
+            "exploration_rewards": max(
+                0, len(self.discovered - self._initial_discovered)
+            ) * weights["exploration_per_room"],
+            "survival_rewards": (
+                weights["survival_per_robot"] * alive / total if total else 0.0
+            ),
+            "energy_penalties": self.energy_consumed * weights["energy_per_unit"],
+            "robot_loss_penalties": sum(
+                robot.health <= 0 for robot in self.robots
+            ) * weights["robot_loss"],
+            "mission_failure_penalties": failed * weights["mission_failure"],
+            "computational_cost_penalties": (
+                search_states / 1000 * weights["search_state_per_1000"]
+            ),
+        }
+
+    @property
+    def score(self) -> float:
+        breakdown = self.score_breakdown
+        return (
+            self.scoring_weights["mission_reward_multiplier"] * breakdown["mission_rewards"]
+            + breakdown["exploration_rewards"]
+            + breakdown["survival_rewards"]
+            - breakdown["energy_penalties"]
+            - breakdown["robot_loss_penalties"]
+            - breakdown["mission_failure_penalties"]
+            - breakdown["computational_cost_penalties"]
         )
 
     @property
