@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="820" viewBox="0 0 1400 820">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="140" y="66" fill="#172B3A" font-size="38" font-weight="700" font-family="Segoe UI, Arial, sans-serif">Task allocation quality</text>
+<text x="140" y="108" fill="#5E707D" font-size="21" font-family="Segoe UI, Arial, sans-serif">Total utility across increasing team and task sizes</text>
+<line x1="140" y1="665.0" x2="1330" y2="665.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="672.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">0</text>
+<line x1="140" y1="567.0" x2="1330" y2="567.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1,400</text>
+<line x1="140" y1="469.0" x2="1330" y2="469.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">2,800</text>
+<line x1="140" y1="371.0" x2="1330" y2="371.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">4,200</text>
+<line x1="140" y1="273.0" x2="1330" y2="273.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">5,600</text>
+<line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">7,000</text>
+<text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Total assigned utility</text>
+<rect x="196.6" y="653.7" width="77.1" height="11.3" rx="7" fill="#137C8B"/>
+<text x="235.2" y="643.7" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">161</text>
+<rect x="303.7" y="647.0" width="77.1" height="18.0" rx="7" fill="#E27D60"/>
+<text x="342.3" y="637.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">257</text>
+<text x="288.8" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Small</text>
+<rect x="494.1" y="626.6" width="77.1" height="38.4" rx="7" fill="#137C8B"/>
+<text x="532.7" y="616.6" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">549</text>
+<rect x="601.2" y="619.9" width="77.1" height="45.1" rx="7" fill="#E27D60"/>
+<text x="639.8" y="609.9" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">645</text>
+<text x="586.2" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Medium</text>
+<rect x="791.6" y="560.3" width="77.1" height="104.7" rx="7" fill="#137C8B"/>
+<text x="830.2" y="550.3" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,496</text>
+<rect x="898.7" y="553.6" width="77.1" height="111.4" rx="7" fill="#E27D60"/>
+<text x="937.3" y="543.6" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,592</text>
+<text x="883.8" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Large</text>
+<rect x="1089.1" y="275.4" width="77.1" height="389.6" rx="7" fill="#137C8B"/>
+<text x="1127.7" y="265.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">5,565</text>
+<rect x="1196.2" y="268.7" width="77.1" height="396.3" rx="7" fill="#E27D60"/>
+<text x="1234.8" y="258.7" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">5,661</text>
+<text x="1181.2" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Extreme</text>
+<rect x="455.0" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
+<text x="488.0" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Greedy</text>
+<rect x="700.0" y="755" width="22" height="22" rx="4" fill="#E27D60"/>
+<text x="733.0" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Hungarian</text>
+<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Synthetic assignment benchmark; methods receive the same utility matrix.</text>
+</svg>

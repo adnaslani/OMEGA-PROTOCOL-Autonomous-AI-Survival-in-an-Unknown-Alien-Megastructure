@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="820" viewBox="0 0 1400 820">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="140" y="66" fill="#172B3A" font-size="38" font-weight="700" font-family="Segoe UI, Arial, sans-serif">Integrated planning runtime</text>
+<text x="140" y="108" fill="#5E707D" font-size="21" font-family="Segoe UI, Arial, sans-serif">One complete simulation turn on generated connected maps</text>
+<line x1="140" y1="665.0" x2="1330" y2="665.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="672.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">0</text>
+<line x1="140" y1="567.0" x2="1330" y2="567.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">400</text>
+<line x1="140" y1="469.0" x2="1330" y2="469.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">800</text>
+<line x1="140" y1="371.0" x2="1330" y2="371.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1,200</text>
+<line x1="140" y1="273.0" x2="1330" y2="273.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1,600</text>
+<line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
+<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">2,000</text>
+<text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Runtime (ms)</text>
+<rect x="235.5" y="664.8" width="205.6" height="0.2" rx="7" fill="#137C8B"/>
+<text x="338.3" y="654.8" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">0.9</text>
+<text x="338.3" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">100 rooms</text>
+<rect x="632.2" y="659.2" width="205.6" height="5.8" rx="7" fill="#137C8B"/>
+<text x="735.0" y="649.2" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">23.7</text>
+<text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">1,000 rooms</text>
+<rect x="1028.9" y="443.3" width="205.6" height="221.7" rx="7" fill="#137C8B"/>
+<text x="1131.7" y="433.3" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">905</text>
+<text x="1131.7" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">10,000 rooms</text>
+<rect x="577.5" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
+<text x="610.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">One-turn mission</text>
+<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Each map uses a different team/objective workload; timings are machine-dependent.</text>
+</svg>

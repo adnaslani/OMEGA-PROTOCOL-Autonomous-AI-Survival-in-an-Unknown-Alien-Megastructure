@@ -135,6 +135,14 @@ python -m unittest discover -s tests -v
 
 The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, multi-agent planning, and both frontier-selection policies.
 
+## Creating report charts
+
+The benchmark CSV files are already saved under `benchmarks/results/`. Create or refresh the report-ready SVG figures with:
+
+    python benchmarks/create_result_charts.py
+
+The script uses Python's standard library only and writes nine vector charts to `reports/figures/`. It does not rerun the benchmarks. To recreate a chart after collecting new benchmark data, run the command again.
+
 ## Navigation strategy comparison
 
 The navigation module implements both Dijkstra and A*. Both optimize the same effective route cost:
