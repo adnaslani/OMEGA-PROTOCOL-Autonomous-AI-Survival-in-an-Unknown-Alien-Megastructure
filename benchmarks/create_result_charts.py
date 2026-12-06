@@ -183,10 +183,10 @@ def create_charts(output_dir: Path) -> list[Path]:
     equipment = read_rows("equipment_allocation.csv")
     created.append(output_dir / "equipment_value.svg")
     grouped_bar_chart(
-        created[-1], "Equipment allocation value", "Exact dynamic programming versus greedy value-per-weight",
+        created[-1], "Equipment allocation value", "Dynamic programming, branch-and-bound, and greedy",
         ["Seeded item pool"],
         [(row["strategy"].replace("_", " ").title(), [float(row["total_value"])]) for row in equipment],
-        "Total equipment value", note="One seeded 4-robot, 24-item comparison; exact DP may require more computation.",
+        "Total equipment value", note="Small seeded loadout; DP and completed branch-and-bound searches are exact.",
     )
 
     states = read_rows("mission_state_search.csv")

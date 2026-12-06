@@ -20,7 +20,11 @@ from src.decision_planning import (
 )
 from src.adversarial_planning import minimax_hostile_response
 from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
-from src.resource_allocation import dynamic_programming_allocation, greedy_allocation
+from src.resource_allocation import (
+    branch_and_bound_allocation,
+    dynamic_programming_allocation,
+    greedy_allocation,
+)
 from src.task_allocation import greedy_assignment, maximum_weight_assignment
 
 
@@ -360,6 +364,9 @@ class World:
             "assigned_items": 0,
             "total_value": 0.0,
             "total_weight": 0,
+            "states_evaluated": 0,
+            "states_pruned": 0,
+            "search_complete": True,
         }
         if self.equipment_pool:
             self.allocate_equipment(strategy="dynamic_programming")
@@ -368,17 +375,25 @@ class World:
     def _edge_key(first: str, second: str) -> frozenset[str]:
         return frozenset((first, second))
 
-    def allocate_equipment(self, *, strategy: str = "dynamic_programming") -> None:
+    def allocate_equipment(
+        self, *, strategy: str = "dynamic_programming", node_limit: int = 100_000
+    ) -> None:
         """Choose a unique equipment loadout under each robot's weight limit."""
         normalized_strategy = strategy.lower()
-        if normalized_strategy not in {"dynamic_programming", "greedy"}:
-            raise ValueError("equipment strategy must be 'dynamic_programming' or 'greedy'")
+        if normalized_strategy not in {"dynamic_programming", "branch_and_bound", "greedy"}:
+            raise ValueError(
+                "equipment strategy must be 'dynamic_programming', "
+                "'branch_and_bound', or 'greedy'"
+            )
         if not self.equipment_pool:
             self.equipment_metrics = {
                 "strategy": normalized_strategy,
                 "assigned_items": 0,
                 "total_value": 0.0,
                 "total_weight": 0,
+                "states_evaluated": 0,
+                "states_pruned": 0,
+                "search_complete": True,
             }
             return
 
@@ -386,7 +401,13 @@ class World:
         capacities = {robot.id: robot.equipment_capacity for robot in self.robots}
         utilities = {}
         for robot in self.robots:
-            already_available = robot.capabilities
+            pool_grants_already_installed = {
+                ability
+                for item in self.equipment_pool
+                if item["id"] in robot.equipment
+                for ability in item.get("grants", [])
+            }
+            already_available = robot.capabilities - pool_grants_already_installed
             for item in self.equipment_pool:
                 missing_abilities = set(item.get("grants", [])) - already_available
                 if not missing_abilities:
@@ -403,12 +424,17 @@ class World:
                 if value > 0:
                     utilities[(robot.id, item["id"])] = value
 
-        allocator = (
-            dynamic_programming_allocation
-            if normalized_strategy == "dynamic_programming"
-            else greedy_allocation
-        )
-        result = allocator(robots, capacities, self.equipment_pool, utilities)
+        if normalized_strategy == "dynamic_programming":
+            result = dynamic_programming_allocation(
+                robots, capacities, self.equipment_pool, utilities
+            )
+        elif normalized_strategy == "branch_and_bound":
+            result = branch_and_bound_allocation(
+                robots, capacities, self.equipment_pool, utilities,
+                node_limit=node_limit,
+            )
+        else:
+            result = greedy_allocation(robots, capacities, self.equipment_pool, utilities)
         items_by_id = {item["id"]: item for item in self.equipment_pool}
         for robot in self.robots:
             robot.equipment = list(result.assignments[robot.id])
@@ -422,6 +448,9 @@ class World:
             "assigned_items": sum(len(items) for items in result.assignments.values()),
             "total_value": result.total_value,
             "total_weight": result.total_weight,
+            "states_evaluated": result.states_evaluated,
+            "states_pruned": result.states_pruned,
+            "search_complete": result.search_complete,
         }
 
     def scan(self, robot_id: str) -> list[str]:

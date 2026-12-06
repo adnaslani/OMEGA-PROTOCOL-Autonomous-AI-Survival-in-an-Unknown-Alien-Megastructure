@@ -11,6 +11,9 @@ class EquipmentAllocation:
     total_value: float
     total_weight: int
     method: str
+    states_evaluated: int = 0
+    states_pruned: int = 0
+    search_complete: bool = True
 
 
 def _validate(robots, capacities, items, utilities) -> None:
@@ -54,10 +57,13 @@ def dynamic_programming_allocation(
     states: dict[tuple[int, ...], tuple[float, tuple[tuple[str, str], ...]]] = {
         initial_usage: (0.0, ())
     }
+    states_evaluated = 0
+    states_pruned = 0
     for item in items:
         weight = item["weight"]
         item_id = item["id"]
         updated = dict(states)
+        states_evaluated += len(states)
         for usage, (value, picks) in states.items():
             for index, robot in enumerate(robots):
                 utility = utilities.get((robot, item_id), 0.0)
@@ -75,7 +81,11 @@ def dynamic_programming_allocation(
                         and next_picks < current[1]
                     )
                 ):
+                    if current is not None:
+                        states_pruned += 1
                     updated[next_usage] = (candidate_value, next_picks)
+                elif current is not None:
+                    states_pruned += 1
         states = updated
 
     best_value, best_picks = max(
@@ -86,7 +96,108 @@ def dynamic_programming_allocation(
     for robot, item_id in best_picks:
         assignments[robot].append(item_id)
     total_weight = sum(item_by_id[item_id]["weight"] for _, item_id in best_picks)
-    return EquipmentAllocation(assignments, best_value, total_weight, "dynamic_programming")
+    return EquipmentAllocation(
+        assignments, best_value, total_weight, "dynamic_programming",
+        states_evaluated, states_pruned, True,
+    )
+
+
+def branch_and_bound_allocation(
+    robots: Sequence[str],
+    capacities: Mapping[str, int],
+    items: Sequence[dict],
+    utilities: Mapping[tuple[str, str], float],
+    *,
+    node_limit: int = 100_000,
+) -> EquipmentAllocation:
+    """Find an exact unique-item loadout with a bounded branch-and-bound search.
+
+    The admissible bound adds the best possible value of every remaining item,
+    ignoring capacity conflicts. Duplicate (item index, used-capacity) states
+    are pruned when an equal or better value has already reached them.
+    """
+    robots = list(robots)
+    items = list(items)
+    _validate(robots, capacities, items, utilities)
+    if not isinstance(node_limit, int) or isinstance(node_limit, bool) or node_limit < 1:
+        raise ValueError("node_limit must be a positive integer")
+
+    original_order = {item["id"]: index for index, item in enumerate(items)}
+    best_utility = {
+        item["id"]: max(
+            (utilities.get((robot, item["id"]), 0.0) for robot in robots),
+            default=0.0,
+        )
+        for item in items
+    }
+    ordered_items = sorted(
+        items,
+        key=lambda item: (-best_utility[item["id"]], item["weight"], item["id"]),
+    )
+    suffix_upper_bound = [0.0] * (len(ordered_items) + 1)
+    for index in range(len(ordered_items) - 1, -1, -1):
+        suffix_upper_bound[index] = (
+            suffix_upper_bound[index + 1]
+            + max(0.0, best_utility[ordered_items[index]["id"]])
+        )
+
+    best_value = 0.0
+    best_picks: tuple[tuple[str, str], ...] = ()
+    visited: dict[tuple[int, tuple[int, ...]], tuple[float, tuple[tuple[str, str], ...]]] = {}
+    nodes = 0
+    pruned = 0
+    search_complete = True
+
+    def visit(index: int, usage: tuple[int, ...], value: float,
+              picks: tuple[tuple[str, str], ...]) -> None:
+        nonlocal best_value, best_picks, nodes, pruned, search_complete
+        if nodes >= node_limit:
+            search_complete = False
+            return
+        nodes += 1
+        if value + suffix_upper_bound[index] <= best_value + 1e-12:
+            pruned += 1
+            return
+        state_key = (index, usage)
+        prior = visited.get(state_key)
+        if prior is not None and prior[0] >= value - 1e-12:
+            pruned += 1
+            return
+        visited[state_key] = (value, picks)
+        if index == len(ordered_items):
+            ordered_picks = tuple(sorted(picks))
+            if value > best_value + 1e-12 or (
+                abs(value - best_value) <= 1e-12 and ordered_picks < best_picks
+            ):
+                best_value = value
+                best_picks = ordered_picks
+            return
+
+        item_id = ordered_items[index]["id"]
+        weight = ordered_items[index]["weight"]
+        choices = []
+        for robot_index, robot in enumerate(robots):
+            utility = utilities.get((robot, item_id), 0.0)
+            if utility > 0 and usage[robot_index] + weight <= capacities[robot]:
+                choices.append((utility, robot, robot_index))
+        choices.sort(key=lambda choice: (-choice[0], choice[1]))
+        for utility, robot, robot_index in choices:
+            next_usage = usage[:robot_index] + (usage[robot_index] + weight,) + usage[robot_index + 1:]
+            visit(index + 1, next_usage, value + utility, picks + ((robot, item_id),))
+            if not search_complete:
+                return
+        visit(index + 1, usage, value, picks)
+
+    visit(0, (0,) * len(robots), 0.0, ())
+    assignments = {robot: [] for robot in robots}
+    items_by_id = {item["id"]: item for item in items}
+    for robot, item_id in sorted(best_picks, key=lambda pick: (pick[0], original_order[pick[1]])):
+        assignments[robot].append(item_id)
+    total_weight = sum(items_by_id[item_id]["weight"] for _, item_id in best_picks)
+    return EquipmentAllocation(
+        assignments, best_value, total_weight, "branch_and_bound",
+        nodes, pruned, search_complete,
+    )
 
 
 def greedy_allocation(

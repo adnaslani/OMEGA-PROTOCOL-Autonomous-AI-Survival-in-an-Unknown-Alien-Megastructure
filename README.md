@@ -207,7 +207,7 @@ Add extraction rooms with `extraction_points`, robot limits with `cargo_capacity
 
 The main scenario carries artifact O1 from F to extraction room A, so the run now takes four turns and awards the artifact reward on delivery.
 
-Equipment is allocated once at mission setup. Each unique item has a weight, optional explicit value, and ability grants; absent an explicit value, its estimated value is the sum of rewards for unfinished objectives whose required ability it supplies. This is a potential-value estimate; route and energy feasibility are rechecked by task assignment after allocation. A sparse multi-capacity dynamic program finds the maximum-value loadout under every robot's weight limit. A deterministic value-per-weight greedy baseline is available with `World.allocate_equipment(strategy="greedy")`. The exact method is intended for compact inventories: its number of states can grow with the product of robot capacities and item count. Compare it with the greedy baseline on the same generated pool using `python benchmarks/equipment_allocation_benchmark.py`; use `--robots`, `--items`, `--capacity`, and `--seed` to alter the workload. The seeded 4-robot, 24-item run found value 1,291 with dynamic programming versus 1,227 greedy. The sample loadout can be inspected with `python main.py data/equipment_scenario.json`.
+Equipment is allocated once at mission setup. Each unique item has a weight, optional explicit value, and ability grants; absent an explicit value, its estimated value is the sum of rewards for unfinished objectives whose required ability it supplies. This is a potential-value estimate; route and energy feasibility are rechecked by task assignment after allocation. A sparse multi-capacity dynamic program finds the maximum-value loadout under every robot's weight limit. An exact branch-and-bound alternative uses an optimistic remaining-value bound, capacity checks, and duplicate-state dominance; its default search limit is 100,000 nodes and an incomplete result is marked as such. Both exact methods can be selected with `World.allocate_equipment(strategy="dynamic_programming")` or `World.allocate_equipment(strategy="branch_and_bound")`; a deterministic greedy baseline remains available. Compare all three on the same small seeded pool with `python benchmarks/equipment_allocation_benchmark.py`; use `--robots`, `--items`, `--capacity`, `--seed`, `--repeats`, and `--node-limit` to alter the workload. The default 3-robot, 12-item seed produced value 659 with both exact methods and 658 with greedy. Timings are medians; state/node counters use each algorithm's own definition and should not be treated as identical units. The sample loadout can be inspected with `python main.py data/equipment_scenario.json`.
 
 The synthetic assignment benchmark isolates solver scale and a known greedy failure case. For a map-derived comparison that includes route discovery, run:
 
@@ -226,6 +226,12 @@ For an integrated scalability measurement, run:
     python benchmarks/mission_scalability_benchmark.py
 
 This generates connected 100-, 1,000-, and 10,000-room maps and measures one full simulation turn, including assignment, routing, coordination, hostile prediction, and movement. Add `--include-extreme` to include a 100,000-room case. Runtime and traced peak memory are measured in separate runs. The CSV records elapsed time, peak memory, expanded search nodes, and feasible-versus-possible robot/objective pairs. Candidate-pair pruning measures feasibility filtering before matching; it is not a count of the combined mission state space. Add `--complete-extreme` to also run a small 3-turn, one-robot/one-objective mission on a connected 100,000-room chain. This confirms that a complete mission can finish on that graph, but it is not evidence for a large extreme-scale workload.
+
+### Production measurements versus bounded search demonstrations
+
+`mission_strategy_benchmark.py` runs the production `World` controller through complete small seeded missions. `mission_scalability_benchmark.py` runs the production controller for one complete `World.step` on each generated map; its optional 100,000-room completion run is a very small one-robot, one-objective workload. These measurements exercise production code but do not represent a complete extreme-size mission.
+
+`mission_state_search_benchmark.py` explores a separate, bounded two-robot toy model. `combined_state_space_benchmark.py` measures only the irreversible-action planning subproblem. Their generated/expanded-state counts and reduction percentages describe those demonstrations only. The production controller does not enumerate the complete joint state of the mission, so these results must not be reported as full-system state-space reduction.
 
 ## Multi-robot movement coordination
 
@@ -305,14 +311,14 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming equipment allocation, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, and a shallow minimax hostile strategy. The automated suite currently contains 60 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
+Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, and a shallow minimax hostile strategy. The automated suite currently contains 63 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
 
 The remaining scope is narrower than the full brief in these areas:
 
-- The joint mission-state search benchmark is a small bounded model; the production controller does not search the complete joint state of all robots, resources, map discoveries, hostiles, and objectives.
+- The joint mission-state search benchmark is a small bounded model; the production controller does not search the complete joint state of all robots, resources, map discoveries, hostiles, and objectives. It is a demonstration, not a full-system performance claim.
 - The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
 - Hostile minimax is limited to two rounds and deterministic movement. There is no learned or probabilistic hostile model.
-- Equipment is allocated once at setup; recovered resources and branch-and-bound allocation are not implemented.
+- Equipment is allocated once at setup; allocation of recovered resources is not implemented.
 - Dynamic events currently open or close connections, and route-change replanning has a regression test. Communication failures and event types such as collapses or damage are not implemented.
 - Objective urgency/deadlines, local repair recovery, and all categories in the brief's scoring formula are modeled. Scoring weights are explicit defaults because the brief leaves them to the team; repair requires an active co-located robot with the repair ability.
 - A* versus Dijkstra measures path-search expansions, while the joint-state benchmark measures pruning in a bounded toy mission. Neither number represents a full-system state-space reduction percentage.

@@ -97,6 +97,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Permanent decisions", f"{world.irreversible_metrics['executed']} executed; {world.irreversible_metrics['declined']} declined"),
         ("Decision search", f"{world.irreversible_metrics['search_states']} states expanded; {world.irreversible_metrics['dominated_states']} dominated states pruned"),
         ("Equipment assigned", f"{world.equipment_metrics['assigned_items']} items ({world.equipment_metrics['total_weight']} weight; value {world.equipment_metrics['total_value']:g})"),
+        ("Equipment search", f"{world.equipment_metrics['strategy']}; {world.equipment_metrics['states_evaluated']} states/nodes; {world.equipment_metrics['states_pruned']} pruned; {'complete' if world.equipment_metrics['search_complete'] else 'node limit'}"),
         ("Hostile predictions", str(world.hostile_metrics["predictions"])),
         ("Two-step threat rooms", str(world.hostile_metrics["two_step_threat_rooms"])),
         ("Minimax states", str(world.hostile_metrics["minimax_states"])),

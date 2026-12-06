@@ -1,4 +1,4 @@
-rooms,edges,robots,objectives,turns,elapsed_ms,peak_memory_bytes,search_calls,expanded_nodes,candidate_pairs,possible_pairs,candidate_pruning_pct
-100,99,3,10,1,0.9,40905,9,346,30,30,0.0
-1000,999,5,25,1,23.709,410472,12,8062,125,125,0.0
-10000,9999,10,50,1,904.738,6748224,20,200000,500,500,0.0
+measurement_scope,rooms,edges,robots,objectives,turns,elapsed_ms,peak_memory_bytes,search_calls,expanded_nodes,candidate_pairs,possible_pairs,candidate_pruning_pct
+production_controller_single_turn,100,99,3,10,1,1.635,41033,9,346,30,30,0.0
+production_controller_single_turn,1000,999,5,25,1,27.653,410600,12,8062,125,125,0.0
+production_controller_single_turn,10000,9999,10,50,1,992.528,6748352,20,200000,500,500,0.0

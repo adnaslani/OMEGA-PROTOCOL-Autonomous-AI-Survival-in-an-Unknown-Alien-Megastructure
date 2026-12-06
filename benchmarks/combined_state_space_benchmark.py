@@ -34,6 +34,7 @@ def measure(groups_count: int, horizon: int) -> dict:
         horizon=horizon, state_limit=100_000,
     )
     return {
+        "measurement_scope": "bounded_irreversible_action_subproblem",
         "groups": groups_count,
         "horizon": horizon,
         "generated_states": plan.generated_states,
@@ -65,7 +66,10 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
-    print_title("Combined decision-state search", "Bounded multi-action planning with duplicate/dominance pruning")
+    print_title(
+        "Irreversible-planning search demonstration",
+        "Bounded action subproblem; not the production simulator's full state space",
+    )
     print_section("Results")
     print_table(
         ["Groups", "Horizon", "Generated", "Expanded", "Pruned", "Reduction", "Plan length", "Complete"],
@@ -75,7 +79,7 @@ def main() -> None:
     )
     print_section("Saved data")
     print(f"CSV file: {format_path(output)}")
-    print("Scope: action-planning state subset; this is not the full mission state space.")
+    print("Scope: bounded irreversible-action subproblem; not full production-system search.")
 
 
 if __name__ == "__main__":

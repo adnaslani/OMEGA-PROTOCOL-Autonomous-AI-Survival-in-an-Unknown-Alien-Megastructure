@@ -59,6 +59,7 @@ def measure(room_count: int, robot_count: int, objective_count: int) -> dict:
     world, elapsed_ms, _ = _run_turn(data)
     memory_world, _, peak_bytes = _run_turn(data, measure_memory=True)
     return {
+        "measurement_scope": "production_controller_single_turn",
         "rooms": room_count,
         "edges": room_count - 1,
         "robots": robot_count,
@@ -103,6 +104,7 @@ def measure_complete_extreme(room_count: int = 100_000) -> dict:
     memory_world, _, peak_bytes = _complete_extreme_run(data, measure_memory=True)
     complete = all(objective.complete for objective in world.objectives)
     return {
+        "measurement_scope": "production_controller_small_complete_mission_on_large_map",
         "rooms": room_count,
         "robots": len(world.robots),
         "objectives": len(world.objectives),
@@ -137,7 +139,10 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
-    print_title("Mission scalability", "One complete planning and movement turn per generated map")
+    print_title(
+        "Production simulator scalability",
+        "One full World.step planning and movement turn per generated map",
+    )
     print_section("Measured workloads")
     print_table(
         ["Rooms", "Robots", "Objectives", "Time", "Peak memory", "Searches", "Expanded", "Candidate pruning"],
@@ -146,7 +151,10 @@ def main() -> None:
           f"{r['candidate_pruning_pct']:.1f}%") for r in rows],
     )
     print_section("Saved data")
-    print_facts([("CSV file", format_path(output)), ("Measurement scope", "one full simulation turn; not a complete mission")])
+    print_facts([
+        ("CSV file", format_path(output)),
+        ("Measurement scope", "production World.step; one turn, not a complete mission"),
+    ])
     if args.complete_extreme:
         full = measure_complete_extreme()
         full_output = args.complete_output if args.complete_output.is_absolute() else ROOT / args.complete_output
@@ -163,6 +171,7 @@ def main() -> None:
               full["search_calls"], f"{full['expanded_nodes']:,}")],
         )
         print(f"CSV file: {format_path(full_output)}")
+        print("Scope: production simulator; small one-robot, one-objective mission on a 100,000-room map.")
 
 
 if __name__ == "__main__":

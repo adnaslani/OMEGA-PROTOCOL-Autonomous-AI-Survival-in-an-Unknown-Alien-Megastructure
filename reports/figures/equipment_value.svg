@@ -1,28 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1400" height="820" viewBox="0 0 1400 820">
 <rect width="100%" height="100%" fill="#FFFFFF"/>
 <text x="140" y="66" fill="#172B3A" font-size="38" font-weight="700" font-family="Segoe UI, Arial, sans-serif">Equipment allocation value</text>
-<text x="140" y="108" fill="#5E707D" font-size="21" font-family="Segoe UI, Arial, sans-serif">Exact dynamic programming versus greedy value-per-weight</text>
+<text x="140" y="108" fill="#5E707D" font-size="21" font-family="Segoe UI, Arial, sans-serif">Dynamic programming, branch-and-bound, and greedy</text>
 <line x1="140" y1="665.0" x2="1330" y2="665.0" stroke="#DCE4E8" stroke-width="1.5"/>
 <text x="122" y="672.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">0</text>
 <line x1="140" y1="567.0" x2="1330" y2="567.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">400</text>
+<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">160</text>
 <line x1="140" y1="469.0" x2="1330" y2="469.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">800</text>
+<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">320</text>
 <line x1="140" y1="371.0" x2="1330" y2="371.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1,200</text>
+<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">480</text>
 <line x1="140" y1="273.0" x2="1330" y2="273.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1,600</text>
+<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">640</text>
 <line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">2,000</text>
+<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">800</text>
 <text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Total equipment value</text>
-<rect x="366.6" y="364.4" width="308.4" height="300.6" rx="7" fill="#137C8B"/>
-<text x="520.8" y="354.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,227</text>
-<rect x="795.0" y="348.7" width="308.4" height="316.3" rx="7" fill="#E27D60"/>
-<text x="949.2" y="338.7" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,291</text>
+<rect x="346.6" y="262.0" width="205.6" height="403.0" rx="7" fill="#137C8B"/>
+<text x="449.4" y="252.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">658</text>
+<rect x="632.2" y="261.4" width="205.6" height="403.6" rx="7" fill="#E27D60"/>
+<text x="735.0" y="251.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">659</text>
+<rect x="917.8" y="261.4" width="205.6" height="403.6" rx="7" fill="#5064A8"/>
+<text x="1020.6" y="251.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">659</text>
 <text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Seeded item pool</text>
-<rect x="455.0" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
-<text x="488.0" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Greedy</text>
-<rect x="700.0" y="755" width="22" height="22" rx="4" fill="#E27D60"/>
-<text x="733.0" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Dynamic Programming</text>
-<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">One seeded 4-robot, 24-item comparison; exact DP may require more computation.</text>
+<rect x="332.5" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
+<text x="365.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Greedy</text>
+<rect x="577.5" y="755" width="22" height="22" rx="4" fill="#E27D60"/>
+<text x="610.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Dynamic Programming</text>
+<rect x="822.5" y="755" width="22" height="22" rx="4" fill="#5064A8"/>
+<text x="855.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Branch And Bound</text>
+<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Small seeded loadout; DP and completed branch-and-bound searches are exact.</text>
 </svg>

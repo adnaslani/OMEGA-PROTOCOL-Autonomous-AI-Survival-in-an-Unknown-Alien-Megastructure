@@ -49,6 +49,7 @@ def main() -> None:
     for horizon in args.horizons:
         result = bounded_mission_search(scenario(), horizon=horizon, state_limit=args.state_limit)
         rows.append({
+            "measurement_scope": "bounded_toy_joint_state_model",
             "horizon": horizon,
             "mission_complete": int(result.complete),
             "turns": result.turns,
@@ -66,7 +67,10 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
-    print_title("Joint mission state-space search", "Bounded two-robot, energy, task, exploration, and hostile model")
+    print_title(
+        "Joint-state search demonstration",
+        "Bounded toy model; not the production simulator's full state space",
+    )
     print_section("Results")
     print_table(
         ["Horizon", "Mission done", "Search complete", "Turns", "Expanded states", "Raw actions", "Feasible", "Duplicates pruned", "Reduction"],
@@ -78,7 +82,7 @@ def main() -> None:
     )
     print_section("Saved data")
     print(f"CSV file: {format_path(output)}")
-    print("Scope: bounded toy mission; not the production simulator's full reachable state space.")
+    print("Scope: bounded toy joint-state model. Results do not measure production-system search-space reduction.")
 
 
 if __name__ == "__main__":
