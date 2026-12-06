@@ -629,6 +629,92 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertTrue(any("EVENT ambush" in event for event in events))
         self.assertTrue(any("repaired scout" in event for event in events))
 
+    def test_communication_loss_keeps_cached_task_and_reconciles_on_restore(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 5}],
+            "objectives": [{"id": "O1", "kind": "repair", "location": "C", "reward": 8}],
+            "events": [{
+                "id": "radio-blackout", "turn": 2, "type": "communication_loss",
+                "robot_ids": ["R1"], "duration": 2,
+            }],
+        })
+
+        world.step()
+        self.assertEqual(world._cached_objective_ids["R1"], "O1")
+        events = world.step()
+        self.assertFalse(world.communication_connected["R1"])
+        self.assertTrue(world.objectives[0].complete)
+        self.assertEqual(world.communication_metrics["local_task_turns"], 1)
+        self.assertTrue(any("continuing cached task O1" in event for event in events))
+
+        world.step()
+        world.step()
+
+        self.assertTrue(world.communication_connected["R1"])
+        self.assertEqual(world.communication_metrics["offline_robot_turns"], 2)
+        self.assertEqual(world.communication_metrics["reconnections"], 1)
+        self.assertEqual(world.communication_metrics["assignment_reconciliations"], 1)
+
+    def test_sample_outage_scenario_waits_then_completes_after_reconnection(self):
+        scenario_path = (
+            Path(__file__).resolve().parents[1]
+            / "data" / "communication_outage_scenario.json"
+        )
+        import json
+        with scenario_path.open(encoding="utf-8") as handle:
+            world = World(json.load(handle))
+
+        for _ in range(8):
+            world.step()
+            if all(objective.complete for objective in world.objectives):
+                break
+
+        self.assertTrue(all(objective.complete for objective in world.objectives))
+        self.assertEqual(world.communication_metrics["offline_robot_turns"], 2)
+        self.assertEqual(world.communication_metrics["reconnections"], 1)
+
+    def test_outage_reserves_cached_objective_from_connected_teammates(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "C"}, {"target": "E"}],
+                "E": [{"target": "D"}],
+            },
+            "robots": [
+                {"id": "R1", "role": "Engineer", "position": "A", "energy": 8,
+                 "abilities": ["repair"]},
+                {"id": "R2", "role": "Engineer", "position": "E", "energy": 8,
+                 "abilities": ["repair"]},
+            ],
+            "objectives": [
+                {"id": "O1", "kind": "repair", "location": "C", "reward": 10,
+                 "required_ability": "repair"},
+                {"id": "O2", "kind": "repair", "location": "D", "reward": 9,
+                 "required_ability": "repair"},
+            ],
+            "events": [{
+                "id": "R1-blackout", "turn": 2, "type": "communication_loss",
+                "robot_ids": ["R1"], "duration": 2,
+            }],
+        })
+
+        world.step()
+        self.assertEqual(world._cached_objective_ids["R1"], "O1")
+        self.assertTrue(world.objectives[1].complete)
+
+        world.step()
+
+        self.assertTrue(world.objectives[0].complete)
+        self.assertEqual(world.robots[1].position, "D")
+        self.assertIsNone(world._cached_objective_ids["R2"])
+
 
 if __name__ == "__main__":
     unittest.main()

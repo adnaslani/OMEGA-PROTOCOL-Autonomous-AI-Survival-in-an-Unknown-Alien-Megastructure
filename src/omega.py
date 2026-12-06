@@ -320,6 +320,19 @@ class World:
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
         self._last_planned_routes: dict[str, list[str]] = {}
+        self.communication_connected = {robot.id: True for robot in self.robots}
+        self._cached_objective_ids: dict[str, str | None] = {
+            robot.id: None for robot in self.robots
+        }
+        self._communication_restore_turns: dict[str, int] = {}
+        self._reconnected_robot_ids: set[str] = set()
+        self.communication_metrics = {
+            "outage_events": 0,
+            "offline_robot_turns": 0,
+            "local_task_turns": 0,
+            "reconnections": 0,
+            "assignment_reconciliations": 0,
+        }
         self.event_metrics = {
             "applied": 0,
             "routes_invalidated": 0,
@@ -553,6 +566,13 @@ class World:
 
     def _apply_dynamic_events(self) -> list[str]:
         messages = []
+        for robot_id, restore_turn in list(self._communication_restore_turns.items()):
+            if self.turn >= restore_turn:
+                self.communication_connected[robot_id] = True
+                del self._communication_restore_turns[robot_id]
+                self._reconnected_robot_ids.add(robot_id)
+                self.communication_metrics["reconnections"] += 1
+                messages.append(f"COMMS restored for {robot_id}; reconciling mission assignment")
         for index, event in enumerate(self.dynamic_events):
             event_id = event.get("id", f"event-{index + 1}")
             if event_id in self._applied_event_ids or event["turn"] > self.turn:
@@ -584,6 +604,55 @@ class World:
                     f"EVENT {event_id}: {robot.id} took {actual_damage:g} damage "
                     f"({robot.health:g}/{robot.max_health:g} health)"
                 )
+                continue
+            if event_type in {"communication_loss", "communication_restore"}:
+                robot_ids = event.get("robot_ids")
+                if (
+                    not isinstance(robot_ids, list)
+                    or not robot_ids
+                    or any(not isinstance(robot_id, str) for robot_id in robot_ids)
+                    or len(set(robot_ids)) != len(robot_ids)
+                ):
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} must list unique robot_ids"
+                    )
+                unknown_robots = set(robot_ids) - set(self.communication_connected)
+                if unknown_robots:
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} refers to unknown robots: "
+                        f"{', '.join(sorted(unknown_robots))}"
+                    )
+                if event_type == "communication_loss":
+                    duration = event.get("duration")
+                    if not isinstance(duration, int) or isinstance(duration, bool) or duration < 1:
+                        raise ValueError(
+                            f"Dynamic event {event_id!r} duration must be a positive integer"
+                        )
+                    restore_turn = self.turn + duration
+                    for robot_id in robot_ids:
+                        self.communication_connected[robot_id] = False
+                        self._communication_restore_turns[robot_id] = max(
+                            restore_turn,
+                            self._communication_restore_turns.get(robot_id, restore_turn),
+                        )
+                    self.communication_metrics["outage_events"] += 1
+                    messages.append(
+                        f"EVENT {event_id}: command link lost for "
+                        f"{', '.join(robot_ids)} ({duration} turn(s))"
+                    )
+                else:
+                    for robot_id in robot_ids:
+                        if not self.communication_connected[robot_id]:
+                            self.communication_connected[robot_id] = True
+                            self._communication_restore_turns.pop(robot_id, None)
+                            self._reconnected_robot_ids.add(robot_id)
+                            self.communication_metrics["reconnections"] += 1
+                    messages.append(
+                        f"EVENT {event_id}: command link restored for "
+                        f"{', '.join(robot_ids)}"
+                    )
+                self.event_metrics["applied"] += 1
+                self._applied_event_ids.add(event_id)
                 continue
             if event_type not in {"close_edge", "open_edge"}:
                 raise ValueError(f"Unsupported dynamic event type: {event_type}")
@@ -920,7 +989,24 @@ class World:
             or deadline_weight < 0
         ):
             raise ValueError("assignment penalty weights must be finite and non-negative")
-        objectives = [objective for objective in self.objectives if not objective.complete]
+        all_objectives = [objective for objective in self.objectives if not objective.complete]
+        offline_reserved_ids = {
+            objective_id
+            for robot_id, objective_id in self._cached_objective_ids.items()
+            if (
+                not self.communication_connected[robot_id]
+                and next(robot for robot in self.robots if robot.id == robot_id).health > 0
+                and objective_id is not None
+            )
+            and any(
+                objective.id == objective_id and not objective.complete
+                for objective in self.objectives
+            )
+        }
+        objectives = [
+            objective for objective in all_objectives
+            if objective.id not in offline_reserved_ids
+        ]
         if _hostile_rooms is None:
             hostile_next_rooms = self._hostile_moves()[1]
             _hostile_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
@@ -930,7 +1016,10 @@ class World:
         targeted_assignment_search = len(self.graph) > 5000 and len(objectives) <= 4
         targeted_route_cache: dict[tuple[str, str], SearchResult] = {}
         utilities = {}
-        active_robots = [robot for robot in self.robots if robot.health > 0]
+        active_robots = [
+            robot for robot in self.robots
+            if robot.health > 0 and self.communication_connected[robot.id]
+        ]
         compatible_robots: dict[str, list[Robot]] = defaultdict(list)
         rejection_reasons: dict[str, list[str]] = defaultdict(list)
         extraction_routes = {
@@ -1123,6 +1212,21 @@ class World:
                 continue
             compatible = compatible_robots[objective.id]
             if not compatible:
+                disconnected_compatible = [
+                    robot for robot in self.robots
+                    if robot.health > 0
+                    and not self.communication_connected[robot.id]
+                    and (not objective.required_ability
+                         or objective.required_ability in robot.capabilities)
+                    and (not self._is_transport_artifact(objective)
+                         or "carry" in robot.capabilities)
+                ]
+                if disconnected_compatible:
+                    self.objective_diagnostics[objective.id] = {
+                        "status": "waiting",
+                        "reason": "a capable robot is temporarily disconnected",
+                    }
+                    continue
                 self.objective_diagnostics[objective.id] = {
                     "status": "impossible",
                     "reason": "no active robot has the required ability",
@@ -1176,6 +1280,11 @@ class World:
             self.objective_diagnostics[objective.id] = {
                 "status": "impossible" if permanent else "waiting",
                 "reason": reason,
+            }
+        for objective_id in offline_reserved_ids:
+            self.objective_diagnostics[objective_id] = {
+                "status": "reserved_during_outage",
+                "reason": "reserved for its disconnected robot's last synchronized task",
             }
         self.planning_metrics["assignment_ms"] += (
             perf_counter_ns() - started
@@ -1266,6 +1375,11 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
+        offline_robots = [
+            robot for robot in self.robots
+            if robot.health > 0 and not self.communication_connected[robot.id]
+        ]
+        self.communication_metrics["offline_robot_turns"] += len(offline_robots)
         self._repair_damaged_robots(log)
         self._consider_irreversible_actions(log)
         hostile_moves, hostile_next_rooms, pursuing_ids, patrol_indices, second_step_rooms = self._hostile_moves()
@@ -1278,9 +1392,40 @@ class World:
             _hostile_rooms=hostile_rooms,
             _energy_to_charger=energy_to_charger,
         )
+        for robot_id in tuple(self._reconnected_robot_ids):
+            if not self.communication_connected[robot_id]:
+                continue
+            previous_objective = self._cached_objective_ids.get(robot_id)
+            new_objective = assignments.get(robot_id)
+            new_objective_id = new_objective.id if new_objective else None
+            self.communication_metrics["assignment_reconciliations"] += 1
+            if previous_objective != new_objective_id:
+                log.append(
+                    f"COMMS {robot_id}: reconciled cached task "
+                    f"{previous_objective or 'none'} -> {new_objective_id or 'none'}"
+                )
+            self._reconnected_robot_ids.remove(robot_id)
+        for robot in self.robots:
+            if self.communication_connected[robot.id]:
+                objective = assignments.get(robot.id)
+                self._cached_objective_ids[robot.id] = objective.id if objective else None
+        objective_by_id = {objective.id: objective for objective in self.objectives}
+        for robot in offline_robots:
+            cached_id = self._cached_objective_ids[robot.id]
+            objective = objective_by_id.get(cached_id)
+            if objective is not None and not objective.complete:
+                assignments[robot.id] = objective
+                self.communication_metrics["local_task_turns"] += 1
+                self.objective_diagnostics[objective.id] = {
+                    "status": "assigned_offline",
+                    "reason": f"{robot.id} continues its last synchronized task locally",
+                }
+                log.append(
+                    f"COMMS {robot.id}: offline, continuing cached task {objective.id}"
+                )
         for objective_id, diagnostic in self.objective_diagnostics.items():
             if (
-                diagnostic["status"] != "assigned"
+                diagnostic["status"] not in {"assigned", "assigned_offline"}
                 and self._reported_objective_diagnostics.get(objective_id) != diagnostic
             ):
                 log.append(
