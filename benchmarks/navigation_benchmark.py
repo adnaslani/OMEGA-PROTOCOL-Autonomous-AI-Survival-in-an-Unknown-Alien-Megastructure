@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from dataclasses import dataclass
 import random
 import statistics
@@ -14,7 +15,7 @@ import csv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.console import format_path, print_facts, print_section, print_table, print_title
-from src.navigation import SearchResult, heuristic_scale, search
+from src.navigation import LifelongPlanningAStar, SearchResult, heuristic_scale, search
 
 
 @dataclass
@@ -99,6 +100,104 @@ def measured_search(graph, coordinates, start, goal, algorithm, repeats, risk_we
     }
 
 
+def measured_incremental_search(graph, coordinates, start, goal, repeats, risk_weight):
+    """Measure one initial LPA* search followed by three local cost updates."""
+    lpa_durations_ms = []
+    dijkstra_durations_ms = []
+    last_result = None
+    total_expanded = total_pushes = total_dijkstra_expanded = 0
+    edge_pairs = [
+        (source, edge.target)
+        for source in sorted(graph)
+        for edge in graph[source]
+        if source < edge.target and edge.known and edge.open
+    ]
+    if not edge_pairs:
+        raise ValueError("incremental benchmark requires at least one traversable edge")
+
+    def increase_edge_cost(local_graph, pair):
+        source, target = pair
+        for edge in local_graph[source]:
+            if edge.target == target:
+                edge.cost += 0.35
+        for edge in local_graph[target]:
+            if edge.target == source:
+                edge.cost += 0.35
+        return source, target
+
+    for _ in range(repeats):
+        lpa_graph = deepcopy(graph)
+        began = time.perf_counter_ns()
+        planner = LifelongPlanningAStar(
+            lpa_graph, start, goal, risk_weight=risk_weight, coordinates=coordinates
+        )
+        result = planner.shortest_path()
+        lpa_elapsed = time.perf_counter_ns() - began
+        expanded = result.expanded_nodes
+        pushes = result.frontier_pushes
+
+        dijkstra_graph = deepcopy(graph)
+        dijkstra_elapsed = 0
+        began = time.perf_counter_ns()
+        reference = search(dijkstra_graph, start, goal, algorithm="dijkstra", risk_weight=risk_weight)
+        dijkstra_elapsed += time.perf_counter_ns() - began
+        dijkstra_expanded = reference.expanded_nodes
+        if result.path is None or reference.path is None or abs(result.total_cost - reference.total_cost) > 1e-9:
+            raise AssertionError("initial LPA* route differs from Dijkstra")
+
+        for update_index in range(3):
+            pair = edge_pairs[update_index % len(edge_pairs)]
+            source, target = increase_edge_cost(lpa_graph, pair)
+            increase_edge_cost(dijkstra_graph, pair)
+            began = time.perf_counter_ns()
+            planner.update_graph(lpa_graph, {source, target})
+            result = planner.shortest_path()
+            lpa_elapsed += time.perf_counter_ns() - began
+            began = time.perf_counter_ns()
+            reference = search(dijkstra_graph, start, goal, algorithm="dijkstra", risk_weight=risk_weight)
+            dijkstra_elapsed += time.perf_counter_ns() - began
+            if result.path is None or reference.path is None or abs(result.total_cost - reference.total_cost) > 1e-9:
+                raise AssertionError("LPA* route differs from Dijkstra after a dynamic edge update")
+            expanded += result.expanded_nodes
+            pushes += result.frontier_pushes
+            dijkstra_expanded += reference.expanded_nodes
+
+        lpa_durations_ms.append(lpa_elapsed / 1_000_000)
+        dijkstra_durations_ms.append(dijkstra_elapsed / 1_000_000)
+        last_result = result
+        total_expanded, total_pushes = expanded, pushes
+        total_dijkstra_expanded = dijkstra_expanded
+
+    memory_graph = deepcopy(graph)
+    tracemalloc.start()
+    memory_planner = LifelongPlanningAStar(
+        memory_graph, start, goal, risk_weight=risk_weight, coordinates=coordinates
+    )
+    memory_planner.shortest_path()
+    for update_index in range(3):
+        pair = edge_pairs[update_index % len(edge_pairs)]
+        source, target = increase_edge_cost(memory_graph, pair)
+        memory_planner.update_graph(memory_graph, {source, target})
+        memory_planner.shortest_path()
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    return {
+        "result": last_result,
+        "median_ms": statistics.median(lpa_durations_ms),
+        "min_ms": min(lpa_durations_ms),
+        "dijkstra_replan_median_ms": statistics.median(dijkstra_durations_ms),
+        "peak_bytes": peak,
+        "expanded_nodes": total_expanded,
+        "frontier_pushes": total_pushes,
+        "dijkstra_replan_expanded_nodes": total_dijkstra_expanded,
+        "search_space_reduction_pct": (
+            (total_dijkstra_expanded - total_expanded) * 100.0 / total_dijkstra_expanded
+            if total_dijkstra_expanded else 0.0
+        ),
+        "queries": 4,
+    }
+
+
 def search_space_reduction_percent(reference_expansions: int, measured_expansions: int) -> float:
     """Return relative expansion reduction; negative values mean more work."""
     if reference_expansions <= 0 or measured_expansions < 0:
@@ -118,8 +217,11 @@ def run_benchmarks(sizes, repeats, seed, risk_weight):
                 graph, coordinates, start, goal, algorithm, repeats, risk_weight,
                 astar_scale if algorithm == "astar" else 0.0,
             )
-            for algorithm in ("dijkstra", "astar")
+            for algorithm in ("bfs", "dfs", "dijkstra", "astar")
         }
+        by_algorithm["lpa*"] = measured_incremental_search(
+            graph, coordinates, start, goal, repeats, risk_weight
+        )
         dijkstra = by_algorithm["dijkstra"]["result"]
         astar = by_algorithm["astar"]["result"]
         if dijkstra.path is None or astar.path is None:
@@ -134,16 +236,23 @@ def run_benchmarks(sizes, repeats, seed, risk_weight):
         )
         for algorithm, measurement in by_algorithm.items():
             result = measurement["result"]
+            expansions = measurement.get("expanded_nodes", result.expanded_nodes)
+            pushes = measurement.get("frontier_pushes", result.frontier_pushes)
             rows.append({
                 "nodes": size,
                 "algorithm": algorithm,
+                "measurement_scope": "initial_plus_3_updates" if algorithm == "lpa*" else "single_query",
+                "queries": measurement.get("queries", 1),
+                "dijkstra_replan_expanded_nodes": measurement.get("dijkstra_replan_expanded_nodes", ""),
+                "dijkstra_replan_median_ms": measurement.get("dijkstra_replan_median_ms", ""),
                 "path_cost": result.total_cost,
                 "path_length": len(result.path),
-                "expanded_nodes": result.expanded_nodes,
+                "expanded_nodes": expansions,
                 "search_space_reduction_pct": round(
-                    expansion_reduction if algorithm == "astar" else 0.0, 4
-                ),
-                "frontier_pushes": result.frontier_pushes,
+                    measurement.get("search_space_reduction_pct", expansion_reduction if algorithm == "astar" else ""),
+                    4,
+                ) if algorithm in {"astar", "lpa*"} else "",
+                "frontier_pushes": pushes,
                 "median_runtime_ms": round(measurement["median_ms"], 4),
                 "min_runtime_ms": round(measurement["min_ms"], 4),
                 "heuristic_preprocessing_ms": round(
@@ -157,7 +266,7 @@ def run_benchmarks(sizes, repeats, seed, risk_weight):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare Dijkstra and A* on weighted grid maps.")
+    parser = argparse.ArgumentParser(description="Compare BFS, DFS, Dijkstra, A*, and incremental LPA* navigation.")
     parser.add_argument("--sizes", nargs="+", type=int, default=[100, 1000, 10000])
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seed", type=int, default=20261202)
@@ -175,7 +284,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print_title("Navigation comparison", "Dijkstra vs A* on weighted grid maps")
+    print_title("Navigation comparison", "Unweighted, weighted, and incremental graph search")
     print_facts([
         ("Map sizes", ", ".join(f"{size:,} rooms" for size in args.sizes)),
         ("Repeated runs", str(args.repeats)),
@@ -184,13 +293,14 @@ def main():
     ])
     print_section("Results")
     print_table(
-        ["Map size", "Method", "Route cost", "Rooms searched", "Search reduction", "Median time", "A* setup", "Peak memory"],
+        ["Map size", "Method", "Scope", "Queries", "Route cost", "Expanded", "Dijkstra delta", "Method time", "Fresh replans", "Peak memory"],
         [
             (
-                f"{row['nodes']:,}", row["algorithm"].upper(), f"{row['path_cost']:.3f}",
-                f"{row['expanded_nodes']:,}", f"{row['search_space_reduction_pct']:.2f}%",
+                f"{row['nodes']:,}", row["algorithm"].upper(), row["measurement_scope"],
+                row["queries"], f"{row['path_cost']:.3f}", f"{row['expanded_nodes']:,}",
+                f"{row['search_space_reduction_pct']:.2f}%" if row["search_space_reduction_pct"] != "" else "n/a",
                 f"{row['median_runtime_ms']:.3f} ms",
-                f"{row['heuristic_preprocessing_ms']:.3f} ms",
+                f"{row['dijkstra_replan_median_ms']:.3f} ms" if row["dijkstra_replan_median_ms"] != "" else "n/a",
                 f"{row['search_peak_bytes']:,} bytes",
             )
             for row in rows

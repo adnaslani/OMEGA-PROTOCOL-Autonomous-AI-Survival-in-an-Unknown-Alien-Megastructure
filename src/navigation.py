@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import deque
 import heapq
 import itertools
 import math
@@ -115,19 +116,75 @@ def search(
     forbidden_nodes: set[str] | None = None,
     forbidden_edges: set[tuple[str, str]] | None = None,
 ) -> SearchResult:
-    """Find a minimum effective-cost route using Dijkstra or admissible A*.
+    """Find a route using BFS, DFS, Dijkstra, or admissible A*.
 
-    Effective edge cost is edge.cost + risk_weight * edge.risk. A* uses
-    Manhattan distance scaled by the smallest traversable cost-to-distance
-    ratio. Incomplete coordinates safely reduce the heuristic to zero.
+    BFS minimizes hops, DFS returns the first route in depth-first order, and
+    Dijkstra/A* minimize edge.cost + risk_weight * edge.risk. A* uses Manhattan
+    distance scaled by the smallest traversable cost-to-distance ratio.
     """
     algorithm = algorithm.lower()
-    if algorithm not in {"astar", "dijkstra"}:
-        raise ValueError("algorithm must be 'astar' or 'dijkstra'")
+    if algorithm not in {"bfs", "dfs", "astar", "dijkstra"}:
+        raise ValueError("algorithm must be 'bfs', 'dfs', 'dijkstra', or 'astar'")
     if not math.isfinite(risk_weight) or risk_weight < 0:
         raise ValueError("risk_weight must be finite and non-negative")
     if start == goal:
         return SearchResult(algorithm, [start], 0.0, 0, 1)
+
+    blocked_nodes = forbidden_nodes or set()
+    blocked_edges = forbidden_edges or set()
+
+    if algorithm in {"bfs", "dfs"}:
+        expanded = 0
+        pushes = 1
+        if algorithm == "bfs":
+            predecessor: dict[str, str | None] = {start: None}
+            frontier = deque([start])
+            while frontier:
+                node = frontier.popleft()
+                expanded += 1
+                if node == goal:
+                    break
+                for edge in graph.get(node, []):
+                    if not edge.open or not edge.known or edge.target in blocked_nodes:
+                        continue
+                    if tuple(sorted((node, edge.target))) in blocked_edges:
+                        continue
+                    if edge.target in predecessor:
+                        continue
+                    predecessor[edge.target] = node
+                    frontier.append(edge.target)
+                    pushes += 1
+        else:
+            predecessor = {}
+            frontier = [(start, None)]
+            visited: set[str] = set()
+            while frontier:
+                node, parent = frontier.pop()
+                if node in visited:
+                    continue
+                visited.add(node)
+                predecessor[node] = parent
+                expanded += 1
+                if node == goal:
+                    break
+                neighbors = []
+                for edge in graph.get(node, []):
+                    if not edge.open or not edge.known or edge.target in blocked_nodes:
+                        continue
+                    if tuple(sorted((node, edge.target))) in blocked_edges:
+                        continue
+                    if edge.target not in visited:
+                        neighbors.append(edge.target)
+                # Reverse the push order so the first listed neighbor is explored first.
+                for neighbor in reversed(neighbors):
+                    frontier.append((neighbor, node))
+                    pushes += 1
+        if goal not in predecessor:
+            return SearchResult(algorithm, None, math.inf, expanded, pushes)
+        route = _reconstruct_path(predecessor, goal)
+        return SearchResult(
+            algorithm, route, _path_cost(graph, route, risk_weight), expanded, pushes
+        )
 
     scale = 0.0
     if algorithm == "astar":
@@ -138,9 +195,6 @@ def search(
         )
         if not math.isfinite(scale) or scale < 0:
             raise ValueError("precomputed heuristic scale must be finite and non-negative")
-    blocked_nodes = forbidden_nodes or set()
-    blocked_edges = forbidden_edges or set()
-
     def heuristic(node: str) -> float:
         if scale == 0.0 or coordinates is None or node not in coordinates or goal not in coordinates:
             return 0.0
@@ -189,3 +243,197 @@ def search(
                 pushes += 1
 
     return SearchResult(algorithm, None, math.inf, expanded, pushes)
+
+
+def _reconstruct_path(predecessors: dict[str, str | None], goal: str) -> list[str]:
+    route = []
+    current: str | None = goal
+    while current is not None:
+        route.append(current)
+        current = predecessors[current]
+    route.reverse()
+    return route
+
+
+def _path_cost(graph, route: list[str], risk_weight: float) -> float:
+    total = 0.0
+    for source, target in zip(route, route[1:]):
+        costs = [
+            _edge_cost(edge, risk_weight)
+            for edge in graph.get(source, [])
+            if edge.target == target and edge.open and edge.known
+        ]
+        if not costs:
+            return math.inf
+        total += min(costs)
+    return total
+
+
+class LifelongPlanningAStar:
+    """Incremental shortest-path planner for repeated edge updates.
+
+    This is the LPA* consistency-based algorithm with a zero heuristic (the
+    Dijkstra-equivalent admissible heuristic). Call update_graph with changed
+    source rooms after mutating edge availability or cost, then query again.
+    Previous g/rhs values are retained so unaffected portions are reused.
+    """
+
+    def __init__(
+        self, graph, start: str, goal: str, *, risk_weight: float = 2.0,
+        coordinates=None,
+    ):
+        if not math.isfinite(risk_weight) or risk_weight < 0:
+            raise ValueError("risk_weight must be finite and non-negative")
+        self.graph = graph
+        self.start = start
+        self.goal = goal
+        self.risk_weight = risk_weight
+        self.coordinates = coordinates
+        self._heuristic_scale = heuristic_scale(graph, coordinates, risk_weight)
+        self.g: dict[str, float] = {}
+        self.rhs: dict[str, float] = {start: 0.0}
+        self._incoming: dict[str, dict[str, float]] = {room: {} for room in graph}
+        self._outgoing: dict[str, dict[str, float]] = {}
+        self._queue: list[tuple[float, float, int, str]] = []
+        self._queued: dict[str, tuple[float, float, int]] = {}
+        self._sequence = itertools.count()
+        self._build_adjacency()
+        self._update_vertex(start)
+
+    def _edge_weights(self, room: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for edge in self.graph.get(room, []):
+            if not edge.open or not edge.known:
+                continue
+            weight = _edge_cost(edge, self.risk_weight)
+            weights[edge.target] = min(weights.get(edge.target, math.inf), weight)
+        return weights
+
+    def _build_adjacency(self) -> None:
+        self._incoming = {room: {} for room in self.graph}
+        self._outgoing = {}
+        for source in self.graph:
+            weights = self._edge_weights(source)
+            self._outgoing[source] = weights
+            for target, weight in weights.items():
+                self._incoming.setdefault(target, {})[source] = weight
+
+    def _value(self, values: dict[str, float], room: str) -> float:
+        return values.get(room, math.inf)
+
+    def _key(self, room: str) -> tuple[float, float]:
+        value = min(self._value(self.g, room), self._value(self.rhs, room))
+        heuristic = 0.0
+        if (
+            self._heuristic_scale
+            and self.coordinates is not None
+            and room in self.coordinates
+            and self.goal in self.coordinates
+        ):
+            heuristic = self._heuristic_scale * sum(
+                abs(a - b)
+                for a, b in zip(self.coordinates[room], self.coordinates[self.goal])
+            )
+        return value + heuristic, value
+
+    def _update_vertex(self, room: str) -> None:
+        if room != self.start:
+            self.rhs[room] = min(
+                (
+                    self._value(self.g, predecessor) + weight
+                    for predecessor, weight in self._incoming.get(room, {}).items()
+                ),
+                default=math.inf,
+            )
+        self._queued.pop(room, None)
+        if self._value(self.g, room) != self._value(self.rhs, room):
+            first, second = self._key(room)
+            sequence = next(self._sequence)
+            self._queued[room] = (first, second, sequence)
+            heapq.heappush(self._queue, (first, second, sequence, room))
+
+    def _pop_valid(self):
+        while self._queue:
+            first, second, sequence, room = heapq.heappop(self._queue)
+            if self._queued.get(room) == (first, second, sequence):
+                del self._queued[room]
+                return first, second, room
+        return None
+
+    def _peek_valid_key(self) -> tuple[float, float]:
+        while self._queue:
+            first, second, sequence, room = self._queue[0]
+            if self._queued.get(room) == (first, second, sequence):
+                return first, second
+            heapq.heappop(self._queue)
+        return math.inf, math.inf
+
+    def update_graph(self, graph, changed_sources: set[str]) -> None:
+        """Apply changed outgoing edges while retaining unaffected search state."""
+        self.graph = graph
+        affected = set(changed_sources)
+        cheaper_connection = False
+        for source in changed_sources:
+            old_weights = self._outgoing.get(source, {}).copy()
+            for target in old_weights:
+                affected.add(target)
+                self._incoming.get(target, {}).pop(source, None)
+            new_weights = self._edge_weights(source)
+            self._outgoing[source] = new_weights
+            for target, weight in new_weights.items():
+                affected.add(target)
+                if weight < old_weights.get(target, math.inf):
+                    cheaper_connection = True
+                self._incoming.setdefault(target, {})[source] = weight
+        if cheaper_connection and self._heuristic_scale:
+            # The old lower bound may overestimate after a new or cheaper edge.
+            # A zero heuristic is always admissible, so fall back safely.
+            self._heuristic_scale = 0.0
+            affected.update(self.graph)
+        for room in affected:
+            self._update_vertex(room)
+
+    def shortest_path(self) -> SearchResult:
+        expanded = pushes = 0
+        if self.start == self.goal:
+            return SearchResult("lpa*", [self.start], 0.0, 0, 0)
+        while (
+            self._peek_valid_key() < self._key(self.goal)
+            or self._value(self.rhs, self.goal) != self._value(self.g, self.goal)
+        ):
+            popped = self._pop_valid()
+            if popped is None:
+                break
+            _, _, room = popped
+            expanded += 1
+            if self._value(self.g, room) > self._value(self.rhs, room):
+                self.g[room] = self._value(self.rhs, room)
+                for successor in self._outgoing.get(room, {}):
+                    self._update_vertex(successor)
+                    pushes += 1
+            else:
+                self.g[room] = math.inf
+                self._update_vertex(room)
+                pushes += 1
+                for successor in self._outgoing.get(room, {}):
+                    self._update_vertex(successor)
+                    pushes += 1
+        if not math.isfinite(self._value(self.g, self.goal)):
+            return SearchResult("lpa*", None, math.inf, expanded, pushes)
+        route = [self.goal]
+        visited = {self.goal}
+        current = self.goal
+        while current != self.start:
+            choices = [
+                (self._value(self.g, predecessor) + weight, predecessor)
+                for predecessor, weight in self._incoming.get(current, {}).items()
+                if self._value(self.g, predecessor) + weight == self._value(self.g, current)
+                and predecessor not in visited
+            ]
+            if not choices:
+                return SearchResult("lpa*", None, math.inf, expanded, pushes)
+            _, current = min(choices)
+            visited.add(current)
+            route.append(current)
+        route.reverse()
+        return SearchResult("lpa*", route, self._value(self.g, self.goal), expanded, pushes)

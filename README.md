@@ -133,7 +133,7 @@ The starter includes unit tests using Python's built-in `unittest` module. No ex
 python -m unittest discover -s tests -v
 ```
 
-The current checks cover risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, multi-agent planning, and both frontier-selection policies.
+The current checks cover BFS/DFS route behavior, weighted Dijkstra/A* optimality, LPA* repair after map changes, risk-aware navigation, closed and unknown links, robot ability and energy constraints, objective completion, collision-free movement, multi-agent planning, and both frontier-selection policies.
 
 ## Creating report charts
 
@@ -141,21 +141,21 @@ The benchmark CSV files are already saved under `benchmarks/results/`. Create or
 
     python benchmarks/create_result_charts.py
 
-The script uses Python's standard library only and writes nine vector charts to `reports/figures/`. It does not rerun the benchmarks. To recreate a chart after collecting new benchmark data, run the command again.
+The script uses Python's standard library only and writes vector charts to `reports/figures/`, including a separate incremental-navigation chart when the updated navigation CSV is present. It does not rerun the benchmarks. To recreate a chart after collecting new benchmark data, run the command again.
 
 ## Navigation strategy comparison
 
-The navigation module implements both Dijkstra and A*. Both optimize the same effective route cost:
+The navigation module implements BFS, DFS, Dijkstra, A*, and incremental LPA*. BFS returns a route with the fewest edges; it does not necessarily minimize energy, risk, or weighted cost. DFS returns the first route found in deterministic depth-first order and is a baseline, not an optimal planner. Dijkstra and A* optimize the same effective route cost:
 
     edge cost + risk weight * edge risk
 
-A* uses a Manhattan lower bound scaled by the smallest traversable edge-cost-to-distance ratio. This keeps its heuristic admissible for geometric maps. If coordinates are missing or incomplete, the heuristic safely becomes zero, so A* behaves as Dijkstra and still returns an optimal route. The scale is computed once per risk weight and cached for repeated route queries. Call World.invalidate_navigation_cache after changing links, risk, or costs. Route searches report expanded nodes and frontier pushes; the simulation accumulates these counts. Dijkstra is the simulation default because the current weighted-grid benchmark did not show a useful A* reduction. A* remains selectable and should be preferred only when representative-map measurements justify its preprocessing and query overhead.
+A* uses a Manhattan lower bound scaled by the smallest traversable edge-cost-to-distance ratio. This keeps its heuristic admissible for geometric maps. If coordinates are missing or incomplete, the heuristic safely becomes zero, so A* behaves as Dijkstra and still returns an optimal route. The scale is computed once per risk weight and cached for repeated route queries. `LifelongPlanningAStar` (LPA*) retains its g/rhs state across edge changes and repairs the affected part of a previous search. It uses the same admissible geometric lower bound when coordinates are available and resets to the safe zero heuristic if a newly available or cheaper edge could invalidate that bound. `World.find_path(..., algorithm="lpa*")` reuses this planner for repeated queries with the same start, goal, and risk weight. Map changes made through scanning and scheduled door events notify cached planners; after manually changing graph edges, call `World.invalidate_navigation_cache(changed_sources={...})`. LPA* is for unconstrained single-route queries; queries with per-call forbidden rooms or passages are not supported by its incremental cache. Route searches report expanded nodes and frontier pushes; the simulation accumulates these counts. Dijkstra remains the simulation default. BFS, DFS, and LPA* are available for comparison and targeted repeated-route workloads.
 
 Run the deterministic benchmark from the project directory:
 
     python benchmarks/navigation_benchmark.py
 
-The default experiment compares both algorithms on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each search five times, checks that both algorithms return equal-cost solutions, and writes measurements to benchmarks/results/navigation.csv. Results include path cost and length, expanded nodes, frontier pushes, the percentage change in expanded nodes versus Dijkstra, median and minimum query runtime (measured without tracing overhead), A* heuristic preprocessing time, and peak memory allocated during a separate traced search. Negative search-space reduction means the measured algorithm expanded more nodes than Dijkstra. This is specifically a path-search expansion comparison; it does not measure reduction of the combined mission state space.
+The default experiment compares BFS, DFS, Dijkstra, and A* on seeded 100-, 1,000-, and 10,000-room weighted grid maps, repeats each query five times, and checks that Dijkstra and A* return equal-cost solutions. It also compares LPA* with fresh Dijkstra replanning over an initial route and three edge-cost updates, checking route-cost equality after every update. Results are written to `benchmarks/results/navigation.csv`. The CSV records route cost and length, expanded nodes, frontier pushes, query count and scope, median runtime for LPA* and its repeated Dijkstra baseline, and peak memory from an LPA*-only traced run. Timing excludes graph-copy setup and route-correctness verification. Dijkstra expansion change is reported for A* and cumulative LPA* replanning; it is not reported for BFS/DFS because their route-quality objectives differ and not for a single Dijkstra run because that is the reference. LPA* update totals cover four searches while the other methods cover one, so compare them only within their stated scope. This experiment measures path-search work, not reduction of the combined mission state space.
 
 To include the 100,000-room target, run:
 
@@ -165,7 +165,7 @@ Benchmark timings depend on the computer and Python version. The grid workload i
 
 ## Complexity
 
-For a graph with V rooms and E traversable connections, Dijkstra with a binary heap has worst-case time O((V + E) log V) and space O(V). A* has the same search bound, plus O(E) one-time heuristic-scale preprocessing per risk weight; it can expand fewer rooms when its heuristic is informative, but its worst case remains that of Dijkstra. With no complete geometric coordinates, the A* heuristic is zero and its search effort is equivalent to Dijkstra, with no reason to prefer it.
+For V rooms and E traversable connections, BFS and DFS take O(V + E) time and O(V) space. BFS is optimal by hop count only when every move has equal cost; DFS has no shortest-path guarantee. Dijkstra with a binary heap has worst-case time O((V + E) log V) and space O(V). A* has the same search bound, plus O(E) heuristic-scale preprocessing per risk weight; it can expand fewer rooms when its heuristic is informative. LPA* stores O(V) vertex state plus O(E) adjacency state and uses a priority queue to repair inconsistent vertices after an update. Its worst case can still revisit most of the graph; incremental state reuse does not guarantee lower runtime. In the saved run, LPA* expanded 12.32% fewer nodes than four fresh Dijkstra searches on the 10,000-room case, but took about 625 ms versus 139 ms; at 100 and 1,000 rooms it expanded more nodes. Therefore it remains available for study and is not the simulation default.
 
 ## Objective assignment and resource-aware optimization
 
@@ -319,7 +319,7 @@ The default sample mission remains available with `python main.py`.
 
 ## Coverage and measured limits
 
-Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, robot-damage recovery and cached-task communication outages, and shallow minimax plus seeded probabilistic hostile behavior. The automated suite currently contains 69 tests. Benchmark CSVs and report charts are generated separately from the live simulation.
+Current coverage includes BFS/DFS baselines, Dijkstra/A* comparison, incremental LPA* replanning after edge changes, Hungarian/greedy task assignment with urgency and deadlines, prioritized live movement coordination plus a separate CBS comparison, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, tested dynamic route replanning, robot-damage recovery and cached-task communication outages, and shallow minimax plus seeded probabilistic hostile behavior. Benchmark CSVs and report charts are generated separately from the live simulation.
 
 The remaining scope is narrower than the full brief in these areas:
 

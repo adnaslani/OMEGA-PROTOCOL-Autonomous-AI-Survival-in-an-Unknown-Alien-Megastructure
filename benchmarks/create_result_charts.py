@@ -133,11 +133,36 @@ def create_charts(output_dir: Path) -> list[Path]:
     sizes = sorted({int(row["nodes"]) for row in nav})
     created.append(output_dir / "navigation_expansions.svg")
     grouped_bar_chart(
-        created[-1], "Navigation search effort", "Dijkstra and A* on identical weighted maps",
+        created[-1], "Navigation search effort", "BFS, DFS, Dijkstra, and A* on identical weighted maps",
         [f"{size:,} rooms" for size in sizes],
-        [(algorithm.title(), [float(next(row["expanded_nodes"] for row in nav if int(row["nodes"]) == size and row["algorithm"] == algorithm)) for size in sizes]) for algorithm in ("dijkstra", "astar")],
-        "Expanded rooms", note="Both algorithms return equal-cost routes; lower expansions indicate less search work.",
+        [(algorithm.upper() if algorithm == "astar" else algorithm.title(), [float(next(row["expanded_nodes"] for row in nav if int(row["nodes"]) == size and row["algorithm"] == algorithm)) for size in sizes]) for algorithm in ("bfs", "dfs", "dijkstra", "astar")],
+        "Expanded rooms", note="Expansion counts share the same maps. BFS minimizes hops and DFS is not optimal; Dijkstra and A* return equal-cost weighted routes.",
     )
+    incremental = [row for row in nav if row["algorithm"] == "lpa*"]
+    if incremental and "dijkstra_replan_expanded_nodes" in incremental[0]:
+        incremental_sizes = sorted({int(row["nodes"]) for row in incremental})
+        created.append(output_dir / "navigation_incremental_updates.svg")
+        grouped_bar_chart(
+            created[-1], "Incremental replanning effort", "One initial route plus three edge-cost updates",
+            [f"{size:,} rooms" for size in incremental_sizes],
+            [
+                ("LPA* incremental", [float(next(row["expanded_nodes"] for row in incremental if int(row["nodes"]) == size)) for size in incremental_sizes]),
+                ("Fresh Dijkstra each time", [float(next(row["dijkstra_replan_expanded_nodes"] for row in incremental if int(row["nodes"]) == size)) for size in incremental_sizes]),
+            ],
+            "Total expanded rooms across four route queries",
+            note="Every LPA* result is checked against a fresh Dijkstra route after each update; fewer expansions are workload-dependent.",
+        )
+        created.append(output_dir / "navigation_incremental_runtime.svg")
+        grouped_bar_chart(
+            created[-1], "Incremental replanning runtime", "LPA* updates versus four fresh Dijkstra searches",
+            [f"{size:,} rooms" for size in incremental_sizes],
+            [
+                ("LPA* incremental", [float(next(row["median_runtime_ms"] for row in incremental if int(row["nodes"]) == size)) for size in incremental_sizes]),
+                ("Fresh Dijkstra each time", [float(next(row["dijkstra_replan_median_ms"] for row in incremental if int(row["nodes"]) == size)) for size in incremental_sizes]),
+            ],
+            "Total time across four route queries (ms)",
+            note="State reuse does not guarantee lower runtime; setup and search measurement scopes are documented in the CSV.",
+        )
 
     assignment = read_rows("task_allocation.csv")
     datasets = [name for name in ("small", "medium", "large", "extreme") if any(row["dataset"] == name for row in assignment)]

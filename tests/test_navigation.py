@@ -1,7 +1,7 @@
 import unittest
 
 from benchmarks.navigation_benchmark import search_space_reduction_percent
-from src.navigation import search
+from src.navigation import LifelongPlanningAStar, search
 from src.omega import World
 
 
@@ -15,6 +15,126 @@ class Edge:
 
 
 class SearchAlgorithmTests(unittest.TestCase):
+    def test_bfs_chooses_fewest_edges_even_when_weighted_route_cost_is_higher(self):
+        graph = {
+            "S": [Edge("A", 1), Edge("G", 5)],
+            "A": [Edge("G", 1)],
+            "G": [],
+        }
+
+        breadth_first = search(graph, "S", "G", algorithm="bfs")
+        dijkstra = search(graph, "S", "G", algorithm="dijkstra")
+
+        self.assertEqual(breadth_first.path, ["S", "G"])
+        self.assertEqual(breadth_first.total_cost, 5)
+        self.assertEqual(dijkstra.path, ["S", "A", "G"])
+        self.assertEqual(dijkstra.total_cost, 2)
+
+    def test_dfs_returns_a_valid_depth_first_route_without_optimality_claim(self):
+        graph = {
+            "S": [Edge("A"), Edge("G")],
+            "A": [Edge("C")],
+            "C": [Edge("G")],
+            "G": [],
+        }
+
+        result = search(graph, "S", "G", algorithm="dfs")
+
+        self.assertEqual(result.path, ["S", "A", "C", "G"])
+        self.assertEqual(result.total_cost, 3)
+
+    def test_bfs_and_dfs_respect_unknown_closed_and_forbidden_edges(self):
+        graph = {
+            "S": [Edge("A", open=False), Edge("B", known=False), Edge("G")],
+            "G": [Edge("S")],
+            "A": [],
+            "B": [],
+        }
+        for algorithm in ("bfs", "dfs"):
+            result = search(
+                graph, "S", "G", algorithm=algorithm,
+                forbidden_edges={tuple(sorted(("S", "G")))},
+            )
+            self.assertIsNone(result.path)
+
+    def test_lpa_star_reuses_state_after_dynamic_edge_closure(self):
+        graph = {
+            "A": [Edge("B"), Edge("C")],
+            "B": [Edge("A"), Edge("D")],
+            "C": [Edge("A"), Edge("D")],
+            "D": [Edge("B"), Edge("C")],
+        }
+        planner = LifelongPlanningAStar(graph, "A", "D")
+        original = planner.shortest_path()
+        self.assertEqual(original.total_cost, 2)
+
+        graph["A"][0].open = False
+        graph["B"][0].open = False
+        planner.update_graph(graph, {"A", "B"})
+        updated = planner.shortest_path()
+        dijkstra = search(graph, "A", "D", algorithm="dijkstra")
+
+        self.assertEqual(updated.path, ["A", "C", "D"])
+        self.assertEqual(updated.total_cost, dijkstra.total_cost)
+        self.assertEqual(updated.algorithm, "lpa*")
+
+    def test_lpa_star_recovers_when_a_closed_edge_reopens(self):
+        graph = {
+            "A": [Edge("B", open=False)],
+            "B": [Edge("A", open=False)],
+        }
+        planner = LifelongPlanningAStar(graph, "A", "B")
+        self.assertIsNone(planner.shortest_path().path)
+
+        graph["A"][0].open = True
+        graph["B"][0].open = True
+        planner.update_graph(graph, {"A", "B"})
+        self.assertEqual(planner.shortest_path().path, ["A", "B"])
+
+    def test_lpa_star_drops_heuristic_when_a_cheaper_edge_is_discovered(self):
+        graph = {
+            "A": [Edge("B", 5), Edge("C", 3)],
+            "B": [Edge("A", 5), Edge("C", 0.1, known=False)],
+            "C": [Edge("A", 3), Edge("B", 0.1, known=False)],
+        }
+        coordinates = {"A": (0, 0), "B": (1, 0), "C": (0, 5)}
+        planner = LifelongPlanningAStar(graph, "A", "B", coordinates=coordinates)
+        self.assertEqual(planner.shortest_path().total_cost, 5)
+
+        graph["B"][1].known = True
+        graph["C"][1].known = True
+        planner.update_graph(graph, {"B", "C"})
+        updated = planner.shortest_path()
+        reference = search(graph, "A", "B", algorithm="dijkstra")
+
+        self.assertAlmostEqual(updated.total_cost, 3.1)
+        self.assertEqual(updated.total_cost, reference.total_cost)
+
+    def test_world_lpa_route_reuses_state_after_dynamic_event(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}, {"target": "C"}],
+                "B": [{"target": "A"}, {"target": "D"}],
+                "C": [{"target": "A"}, {"target": "D"}],
+                "D": [{"target": "B"}, {"target": "C"}],
+            },
+            "robots": [],
+            "objectives": [],
+            "events": [{
+                "id": "close-A-B", "turn": 1, "type": "close_edge",
+                "source": "A", "target": "B",
+            }],
+        })
+        original = world.find_path("A", "D", algorithm="lpa*")
+        self.assertEqual(original.path, ["A", "B", "D"])
+
+        world.turn = 1
+        world._apply_dynamic_events()
+        updated = world.find_path("A", "D", algorithm="lpa*")
+
+        self.assertEqual(updated.path, ["A", "C", "D"])
+        self.assertGreater(world.search_metrics["calls"], 1)
+
     def test_search_space_reduction_percentage_allows_regressions(self):
         self.assertEqual(search_space_reduction_percent(100, 75), 25.0)
         self.assertEqual(search_space_reduction_percent(100, 120), -20.0)

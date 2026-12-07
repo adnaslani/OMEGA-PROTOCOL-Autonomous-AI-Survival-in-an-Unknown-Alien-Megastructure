@@ -22,7 +22,13 @@ from src.decision_planning import (
 )
 from src.adversarial_planning import minimax_hostile_response
 from src.joint_mission_planning import search_joint_mission
-from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
+from src.navigation import (
+    LifelongPlanningAStar,
+    SearchResult,
+    dijkstra_tree,
+    heuristic_scale,
+    search,
+)
 from src.resource_allocation import (
     branch_and_bound_allocation,
     dynamic_programming_allocation,
@@ -407,6 +413,7 @@ class World:
         }
         self._reported_objective_diagnostics: dict[str, dict[str, str]] = {}
         self._heuristic_scale_cache: dict[float, float] = {}
+        self._lpa_planners: dict[tuple[str, str, float], LifelongPlanningAStar] = {}
         self.equipment_metrics = {
             "strategy": "dynamic_programming",
             "assigned_items": 0,
@@ -539,7 +546,9 @@ class World:
                 messages.append(f"{robot.id}: discovered room {edge.target} from {robot.position}")
             else:
                 messages.append(f"{robot.id}: mapped connection {robot.position}-{edge.target}")
-        self.invalidate_navigation_cache()
+        self.invalidate_navigation_cache(
+            changed_sources={robot.position, *(edge.target for edge in unknown_edges)}
+        )
         return messages
 
     def _frontier_target(
@@ -710,7 +719,7 @@ class World:
                     for route in self._last_planned_routes.values()
                 )
                 self.event_metrics["routes_invalidated"] += invalidated
-                self.invalidate_navigation_cache()
+                self.invalidate_navigation_cache(changed_sources={source, target})
             self.event_metrics["applied"] += 1
             self._applied_event_ids.add(event_id)
             state = "opened" if should_open else "closed"
@@ -1034,17 +1043,30 @@ class World:
                 scale = heuristic_scale(self.graph, self.coordinates, risk_weight)
                 self._heuristic_scale_cache[risk_weight] = scale
         started = perf_counter_ns()
-        result = search(
-            self.graph,
-            start,
-            goal,
-            algorithm=algorithm,
-            risk_weight=risk_weight,
-            coordinates=self.coordinates,
-            precomputed_heuristic_scale=scale,
-            forbidden_nodes=forbidden_nodes,
-            forbidden_edges=forbidden_edges,
-        )
+        if algorithm.lower() == "lpa*":
+            if forbidden_nodes or forbidden_edges:
+                raise ValueError("lpa* does not support per-query forbidden nodes or edges")
+            key = (start, goal, risk_weight)
+            planner = self._lpa_planners.get(key)
+            if planner is None:
+                planner = LifelongPlanningAStar(
+                    self.graph, start, goal, risk_weight=risk_weight,
+                    coordinates=self.coordinates,
+                )
+                self._lpa_planners[key] = planner
+            result = planner.shortest_path()
+        else:
+            result = search(
+                self.graph,
+                start,
+                goal,
+                algorithm=algorithm,
+                risk_weight=risk_weight,
+                coordinates=self.coordinates,
+                precomputed_heuristic_scale=scale,
+                forbidden_nodes=forbidden_nodes,
+                forbidden_edges=forbidden_edges,
+            )
         self.planning_metrics["navigation_ms"] += (
             perf_counter_ns() - started
         ) / 1_000_000
@@ -1053,9 +1075,12 @@ class World:
         self.search_metrics["calls"] += 1
         return result
 
-    def invalidate_navigation_cache(self) -> None:
-        """Clear heuristic preprocessing after changing map links or edge costs."""
+    def invalidate_navigation_cache(self, *, changed_sources: set[str] | None = None) -> None:
+        """Invalidate heuristic preprocessing and update cached incremental searches."""
         self._heuristic_scale_cache.clear()
+        changed = set(self.graph) if changed_sources is None else changed_sources
+        for planner in self._lpa_planners.values():
+            planner.update_graph(self.graph, changed)
 
     def path(self, start: str, goal: str, risk_weight: float = 2.0) -> list[str] | None:
         """Compatibility helper returning the default optimal route."""
