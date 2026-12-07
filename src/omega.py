@@ -21,6 +21,7 @@ from src.decision_planning import (
     plan_irreversible_sequence,
 )
 from src.adversarial_planning import minimax_hostile_response
+from src.joint_mission_planning import search_joint_mission
 from src.navigation import SearchResult, dijkstra_tree, heuristic_scale, search
 from src.resource_allocation import (
     branch_and_bound_allocation,
@@ -369,6 +370,16 @@ class World:
             "robot_losses": 0,
         }
         self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
+        self.joint_state_metrics = {
+            "calls": 0,
+            "expanded_states": 0,
+            "generated_joint_actions": 0,
+            "feasible_joint_actions": 0,
+            "duplicate_states": 0,
+            "pruned_states": 0,
+            "bounded_turns": 0,
+            "large_map_fallbacks": 0,
+        }
         self.planning_metrics = {
             "assignment_ms": 0.0,
             "navigation_ms": 0.0,
@@ -376,6 +387,7 @@ class World:
             "hostile_prediction_ms": 0.0,
             "energy_route_ms": 0.0,
             "irreversible_evaluation_ms": 0.0,
+            "joint_state_ms": 0.0,
             "turns": 0,
         }
         self.coordination_metrics = {
@@ -1602,6 +1614,38 @@ class World:
             )
 
         candidates.sort(key=lambda item: (item[0], item[1]))
+        joint_first_moves: dict[str, str] = {}
+        if candidates and len(self.graph) <= 500:
+            started = perf_counter_ns()
+            joint_result = search_joint_mission(
+                graph=self.graph,
+                robots=self.robots,
+                objectives=self.objectives,
+                hostiles=self.hostiles,
+                targets={robot.id: target for _, _, robot, _, target, _, _ in candidates},
+                objective_assignments={
+                    robot.id: objective.id
+                    for _, _, robot, objective, _, _, _ in candidates
+                    if objective is not None
+                },
+                chargers=self.charging_stations,
+                known_rooms=self.discovered,
+                horizon=3,
+                beam_width=32,
+                state_limit=256,
+            )
+            self.planning_metrics["joint_state_ms"] += (perf_counter_ns() - started) / 1_000_000
+            self.joint_state_metrics["calls"] += 1
+            for metric in (
+                "expanded_states", "generated_joint_actions", "feasible_joint_actions",
+                "duplicate_states", "pruned_states",
+            ):
+                self.joint_state_metrics[metric] += getattr(joint_result, metric)
+            if not joint_result.search_complete:
+                self.joint_state_metrics["bounded_turns"] += 1
+            joint_first_moves = joint_result.first_moves
+        elif candidates:
+            self.joint_state_metrics["large_map_fallbacks"] += 1
         occupancy = Counter(robot.position for robot in self.robots if robot.health > 0)
         reserved_destinations: set[str] = set()
         reserved_edges: set[tuple[str, str]] = set()
@@ -1661,6 +1705,9 @@ class World:
             log.append(f"{robot.id}: yielded passage to {edge.target} (-{edge.energy:g} energy)")
 
         for _, _, robot, objective, target_room, baseline, task_kind in candidates:
+            planned_joint_move = joint_first_moves.get(robot.id)
+            if planned_joint_move == robot.position:
+                planned_joint_move = None
             occupied_by_others = {
                 room
                 for room, count in occupancy.items()
@@ -1679,6 +1726,22 @@ class World:
                 forbidden_nodes=forbidden_nodes,
                 forbidden_edges=reserved_edges,
             ).path
+
+            if (
+                baseline_conflict
+                and
+                planned_joint_move is not None
+                and route and len(route) > 1
+                and route[1] != planned_joint_move
+            ):
+                continuation = self.find_path(
+                    planned_joint_move,
+                    target_room,
+                    forbidden_nodes=forbidden_nodes - {planned_joint_move},
+                    forbidden_edges=reserved_edges,
+                ).path
+                if continuation:
+                    route = [robot.position, *continuation]
 
             if not route or len(route) < 2:
                 self.coordination_metrics["blocked_moves"] += 1
@@ -1886,6 +1949,7 @@ class World:
             "hostile_prediction_ms",
             "energy_route_ms",
             "irreversible_evaluation_ms",
+            "joint_state_ms",
         )
         total_ms = sum(self.planning_metrics[phase] for phase in planning_phases)
         turns = self.planning_metrics["turns"]

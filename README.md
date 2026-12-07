@@ -231,7 +231,9 @@ This generates connected 100-, 1,000-, and 10,000-room maps and measures one ful
 
 `mission_strategy_benchmark.py` runs the production `World` controller through complete small seeded missions. `mission_scalability_benchmark.py` runs the production controller for one complete `World.step` on each generated map; its optional 100,000-room completion run is a very small one-robot, one-objective workload. These measurements exercise production code but do not represent a complete extreme-size mission.
 
-`mission_state_search_benchmark.py` explores a separate, bounded two-robot toy model. `combined_state_space_benchmark.py` measures only the irreversible-action planning subproblem. Their generated/expanded-state counts and reduction percentages describe those demonstrations only. The production controller does not enumerate the complete joint state of the mission, so these results must not be reported as full-system state-space reduction.
+During each live turn, the production controller now runs a bounded joint mission-state beam search when the known map has at most 500 rooms. It plans up to three turns ahead, considers up to four outgoing moves plus waiting for each active robot, and tracks the team's positions, energy, health, objective completion/collection, discovered rooms, and hostile positions. Feasible joint actions reject shared destinations, edge swaps, energy violations, and immediate hostile threats. The selected first moves are used to resolve conflicts in the live route planner. Limits are 32 beam states and 256 expanded states per turn; larger maps keep the established route planner and are counted as fallbacks. The model does not simulate future communication outages or dynamic events and does not track detailed cargo ownership, so this is bounded production lookahead rather than exhaustive search of every possible mission state.
+
+`mission_state_search_benchmark.py` remains a separate, bounded two-robot toy model, and `combined_state_space_benchmark.py` measures only the irreversible-action planning subproblem. Their generated/expanded-state counts and reduction percentages describe those demonstrations only. Live production search counts are reported separately and do not represent an exhaustive full-system state-space reduction percentage.
 
 ## Multi-robot movement coordination
 
@@ -321,13 +323,13 @@ Current coverage includes Dijkstra/A* comparison, Hungarian/greedy task assignme
 
 The remaining scope is narrower than the full brief in these areas:
 
-- The joint mission-state search benchmark is a small bounded model; the production controller does not search the complete joint state of all robots, resources, map discoveries, hostiles, and objectives. It is a demonstration, not a full-system performance claim.
+- Live joint mission planning is a bounded three-turn beam search with a per-turn state limit. It tracks core robot, energy, health, objective, explored-map, and hostile state, but omits future event/communication simulation and detailed cargo ownership; it is not exhaustive over the complete mission state space. Maps above 500 rooms use the scalable route-planning fallback.
 - The extreme 100,000-room complete-mission run uses one robot and one objective. The 100-robot/2,000-objective test measures the assignment solver synthetically, not a complete mission on a 500,000-connection map.
 - Hostile minimax is limited to two rounds. The probabilistic strategy uses a fixed configured chance and seeded sampling; hostiles do not adapt their probabilities from observed robot behavior, and MCTS is not implemented.
 - Equipment is allocated once at setup; allocation of recovered resources is not implemented.
 - Dynamic events currently open/close connections, damage a robot, or interrupt task-command links; door-change replanning, damage recovery, and cached-task continuation/reconciliation have tests. Private local maps, decentralized movement conflict resolution, and events such as corridor collapse or reactor shutdown are not implemented.
 - Objective urgency/deadlines, local repair recovery, and all categories in the brief's scoring formula are modeled. Scoring weights are explicit defaults because the brief leaves them to the team; repair requires an active co-located robot with the repair ability.
-- A* versus Dijkstra measures path-search expansions, while the joint-state benchmark measures pruning in a bounded toy mission. Neither number represents a full-system state-space reduction percentage.
+- A* versus Dijkstra measures path-search expansions. The toy joint-state benchmark is not a production reduction metric; live joint-planner expansions and pruning are reported separately as bounded online search counts.
 
 Run the bounded joint mission-state experiment with:
 

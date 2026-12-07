@@ -3,6 +3,7 @@ from pathlib import Path
 
 from src.omega import Hostile, World
 from src.adversarial_planning import minimax_hostile_response
+from src.joint_mission_planning import search_joint_mission
 
 
 def make_world(graph, robots=None, objectives=None):
@@ -40,6 +41,54 @@ class NavigationTests(unittest.TestCase):
 
 
 class AssignmentAndSimulationTests(unittest.TestCase):
+    def test_live_joint_search_avoids_a_shared_destination(self):
+        world = make_world(
+            {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}],
+            },
+            robots=[
+                {"id": "R1", "role": "Scout", "position": "A", "energy": 5},
+                {"id": "R2", "role": "Scout", "position": "C", "energy": 5},
+            ],
+            objectives=[],
+        )
+
+        result = search_joint_mission(
+            graph=world.graph,
+            robots=world.robots,
+            objectives=world.objectives,
+            hostiles=world.hostiles,
+            targets={"R1": "B", "R2": "B"},
+            objective_assignments={},
+            chargers=world.charging_stations,
+            known_rooms=world.discovered,
+            horizon=2,
+            beam_width=16,
+            state_limit=64,
+        )
+
+        self.assertGreater(result.expanded_states, 0)
+        self.assertGreater(result.generated_joint_actions, 0)
+        self.assertFalse(
+            result.first_moves.get("R1") == "B"
+            and result.first_moves.get("R2") == "B"
+        )
+
+    def test_production_step_records_live_joint_state_search(self):
+        world = make_world(
+            {"A": [{"target": "B"}], "B": []},
+            robots=[{"id": "R1", "role": "Engineer", "position": "A", "energy": 3}],
+            objectives=[{"id": "O1", "kind": "repair", "location": "B", "reward": 5}],
+        )
+
+        world.step()
+
+        self.assertEqual(world.joint_state_metrics["calls"], 1)
+        self.assertGreater(world.joint_state_metrics["expanded_states"], 0)
+        self.assertGreater(world.joint_state_metrics["generated_joint_actions"], 0)
+
     def test_exploration_strategy_defaults_to_information_gain(self):
         world = World({"graph": {"A": []}, "robots": [], "objectives": []})
         self.assertEqual(world.exploration_strategy, "information_gain")

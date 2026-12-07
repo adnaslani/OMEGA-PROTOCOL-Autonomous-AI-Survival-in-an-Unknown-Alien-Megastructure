@@ -97,6 +97,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Communications", f"{world.communication_metrics['outage_events']} outages; {world.communication_metrics['offline_robot_turns']} robot-turns offline; {world.communication_metrics['reconnections']} reconnects; {world.communication_metrics['assignment_reconciliations']} reconciled"),
         ("Permanent decisions", f"{world.irreversible_metrics['executed']} executed; {world.irreversible_metrics['declined']} declined"),
         ("Decision search", f"{world.irreversible_metrics['search_states']} states expanded; {world.irreversible_metrics['dominated_states']} dominated states pruned"),
+        ("Joint mission search", f"{world.joint_state_metrics['expanded_states']} states; {world.joint_state_metrics['generated_joint_actions']} joint actions; {world.joint_state_metrics['pruned_states']} pruned; {world.joint_state_metrics['bounded_turns']} bounded turns; {world.joint_state_metrics['large_map_fallbacks']} large-map fallbacks"),
         ("Equipment assigned", f"{world.equipment_metrics['assigned_items']} items ({world.equipment_metrics['total_weight']} weight; value {world.equipment_metrics['total_value']:g})"),
         ("Equipment search", f"{world.equipment_metrics['strategy']}; {world.equipment_metrics['states_evaluated']} states/nodes; {world.equipment_metrics['states_pruned']} pruned; {'complete' if world.equipment_metrics['search_complete'] else 'node limit'}"),
         ("Hostile predictions", str(world.hostile_metrics["predictions"])),
