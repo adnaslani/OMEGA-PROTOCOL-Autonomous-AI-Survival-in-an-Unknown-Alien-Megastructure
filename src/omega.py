@@ -22,6 +22,7 @@ from src.decision_planning import (
 )
 from src.adversarial_planning import minimax_hostile_response
 from src.joint_mission_planning import search_joint_mission
+from src.multi_agent import conflict_based_search
 from src.navigation import (
     LifelongPlanningAStar,
     SearchResult,
@@ -45,6 +46,7 @@ class Edge:
     risk: float = 0.0
     known: bool = True
     open: bool = True
+    collapsed: bool = False
 
 
 @dataclass
@@ -85,6 +87,9 @@ class Hostile:
     patrol_index: int = 0
     strategy: str = "pursuit"
     pursuit_probability: float = 0.7
+    learning_rate: float = 0.5
+    observed_approaches: int = 0
+    observed_retreats: int = 0
 
 
 @dataclass
@@ -247,6 +252,15 @@ class World:
                     f"hostile {hostile.id!r} pursuit_probability must be between 0 and 1"
                 )
             if (
+                not math.isfinite(hostile.learning_rate)
+                or not 0 <= hostile.learning_rate <= 1
+                or not isinstance(hostile.observed_approaches, int)
+                or not isinstance(hostile.observed_retreats, int)
+                or hostile.observed_approaches < 0
+                or hostile.observed_retreats < 0
+            ):
+                raise ValueError(f"hostile {hostile.id!r} learning fields are invalid")
+            if (
                 not isinstance(hostile.detection_range, int)
                 or not isinstance(hostile.attack_range, int)
                 or hostile.detection_range < 0
@@ -341,6 +355,9 @@ class World:
         self.recharge_metrics = {"turns": 0, "energy": 0.0}
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
+        self.blocked_extraction_points: set[str] = set()
+        self.room_hazards: dict[str, float] = {}
+        self.reactor_shutdown_rooms: set[str] = set()
         self._last_planned_routes: dict[str, list[str]] = {}
         self.communication_connected = {robot.id: True for robot in self.robots}
         self._cached_objective_ids: dict[str, str | None] = {
@@ -360,6 +377,11 @@ class World:
             "routes_invalidated": 0,
             "robots_damaged": 0,
             "damage_received": 0.0,
+            "corridors_collapsed": 0,
+            "hazards_added": 0,
+            "reactors_shutdown": 0,
+            "extraction_points_blocked": 0,
+            "rooms_revealed": 0,
         }
         self.exploration_metrics = {"scans": 0, "rooms_revealed": 0}
         self.hostile_metrics = {
@@ -371,6 +393,9 @@ class World:
             "probabilistic_decisions": 0,
             "probabilistic_pursuits": 0,
             "probabilistic_patrols": 0,
+            "learned_observations": 0,
+            "learned_approaches": 0,
+            "learned_retreats": 0,
             "encounters": 0,
             "attacks": 0,
             "robot_losses": 0,
@@ -394,6 +419,7 @@ class World:
             "energy_route_ms": 0.0,
             "irreversible_evaluation_ms": 0.0,
             "joint_state_ms": 0.0,
+            "cbs_ms": 0.0,
             "turns": 0,
         }
         self.coordination_metrics = {
@@ -402,6 +428,12 @@ class World:
             "prevented_conflicts": 0,
             "actual_collisions": 0,
             "yield_moves": 0,
+            "cbs_calls": 0,
+            "cbs_solved": 0,
+            "cbs_fallbacks": 0,
+            "cbs_high_level_nodes": 0,
+            "cbs_low_level_states": 0,
+            "cbs_conflicts_detected": 0,
         }
         self.assignment_metrics = {
             "strategy": "optimal",
@@ -693,7 +725,102 @@ class World:
                 self.event_metrics["applied"] += 1
                 self._applied_event_ids.add(event_id)
                 continue
-            if event_type not in {"close_edge", "open_edge"}:
+            if event_type in {"hazard_appearance", "reveal_room", "reactor_shutdown", "block_extraction"}:
+                room = event.get("room")
+                if room not in self.graph:
+                    raise ValueError(f"Dynamic event {event_id!r} references an unknown room")
+                if event_type == "hazard_appearance":
+                    risk = event.get("risk")
+                    if not isinstance(risk, (int, float)) or not math.isfinite(risk) or risk <= 0:
+                        raise ValueError(f"Dynamic event {event_id!r} risk must be finite and positive")
+                    self.room_hazards[room] = self.room_hazards.get(room, 0.0) + float(risk)
+                    changed_sources = {room}
+                    for source, edges in self.graph.items():
+                        for edge in edges:
+                            if source == room or edge.target == room:
+                                edge.risk += float(risk)
+                                changed_sources.add(source)
+                    self.invalidate_navigation_cache(changed_sources=changed_sources)
+                    self.event_metrics["hazards_added"] += 1
+                    affected = sum(room in route for route in self._last_planned_routes.values())
+                    self.event_metrics["routes_invalidated"] += affected
+                    messages.append(
+                        f"EVENT {event_id}: hazard appeared in {room} (risk +{risk:g}); "
+                        f"{affected} planned route(s) affected"
+                    )
+                elif event_type == "reveal_room":
+                    changed_sources = {room}
+                    newly_revealed = room not in self.discovered
+                    self.discovered.add(room)
+                    for source, edges in self.graph.items():
+                        for edge in edges:
+                            if source == room or edge.target == room:
+                                edge.known = True
+                                changed_sources.add(source)
+                    self.invalidate_navigation_cache(changed_sources=changed_sources)
+                    self.event_metrics["rooms_revealed"] += int(newly_revealed)
+                    messages.append(f"EVENT {event_id}: room {room} and adjacent links revealed")
+                elif event_type == "reactor_shutdown":
+                    self.reactor_shutdown_rooms.add(room)
+                    station_disabled = self.charging_stations.pop(room, None) is not None
+                    self.event_metrics["reactors_shutdown"] += 1
+                    messages.append(
+                        f"EVENT {event_id}: reactor at {room} shut down; "
+                        f"charging station {'disabled' if station_disabled else 'not present'}"
+                    )
+                else:
+                    if room not in self.extraction_points:
+                        raise ValueError(
+                            f"Dynamic event {event_id!r} room is not an extraction point"
+                        )
+                    self.blocked_extraction_points.add(room)
+                    self.event_metrics["extraction_points_blocked"] += 1
+                    affected = 0
+                    for objective in self.objectives:
+                        if (
+                            objective.complete
+                            or not self._is_transport_artifact(objective)
+                            or objective.delivery_location != room
+                        ):
+                            continue
+                        carrier = next(
+                            (robot for robot in self.robots if robot.id == objective.carrier_id),
+                            None,
+                        )
+                        replacement = self._best_extraction_route(
+                            carrier.position if carrier else objective.location
+                        )
+                        objective.delivery_location = replacement[0] if replacement else None
+                        affected += 1
+                    self.event_metrics["routes_invalidated"] += affected
+                    messages.append(
+                        f"EVENT {event_id}: extraction point {room} blocked; "
+                        f"{affected} delivery route(s) affected"
+                    )
+                self.event_metrics["applied"] += 1
+                self._applied_event_ids.add(event_id)
+                continue
+            if event_type == "hostile_behavior_change":
+                hostile_id = event.get("hostile_id")
+                hostile = next((item for item in self.hostiles if item.id == hostile_id), None)
+                if hostile is None:
+                    raise ValueError(f"Dynamic event {event_id!r} refers to an unknown hostile")
+                strategy = event.get("strategy", hostile.strategy)
+                if strategy not in {"pursuit", "minimax", "probabilistic"}:
+                    raise ValueError(f"Dynamic event {event_id!r} has an unsupported hostile strategy")
+                probability = event.get("pursuit_probability", hostile.pursuit_probability)
+                if not isinstance(probability, (int, float)) or not math.isfinite(probability) or not 0 <= probability <= 1:
+                    raise ValueError(f"Dynamic event {event_id!r} pursuit_probability must be between 0 and 1")
+                hostile.strategy = strategy
+                hostile.pursuit_probability = float(probability)
+                self.event_metrics["applied"] += 1
+                self._applied_event_ids.add(event_id)
+                messages.append(
+                    f"EVENT {event_id}: {hostile.id} behavior changed to {strategy} "
+                    f"(base pursuit chance {probability:.0%})"
+                )
+                continue
+            if event_type not in {"close_edge", "open_edge", "corridor_collapse"}:
                 raise ValueError(f"Unsupported dynamic event type: {event_type}")
             source, target = event["source"], event["target"]
             matching_edges = []
@@ -705,10 +832,15 @@ class World:
                 raise ValueError(f"Dynamic event {event_id!r} refers to an unknown connection")
 
             should_open = event_type == "open_edge"
+            if should_open and any(edge.collapsed for _, edge in matching_edges):
+                raise ValueError(f"Dynamic event {event_id!r} cannot reopen a collapsed corridor")
             changed = False
             for _, edge in matching_edges:
+                if event_type == "corridor_collapse" and not edge.collapsed:
+                    edge.collapsed = True
+                    changed = True
                 if edge.open != should_open:
-                    edge.open = should_open
+                    edge.open = should_open if event_type != "corridor_collapse" else False
                     changed = True
             invalidated = 0
             if changed:
@@ -722,7 +854,9 @@ class World:
                 self.invalidate_navigation_cache(changed_sources={source, target})
             self.event_metrics["applied"] += 1
             self._applied_event_ids.add(event_id)
-            state = "opened" if should_open else "closed"
+            state = "opened" if should_open else "collapsed" if event_type == "corridor_collapse" else "closed"
+            if event_type == "corridor_collapse":
+                self.event_metrics["corridors_collapsed"] += 1
             messages.append(
                 f"EVENT {event_id}: connection {source}-{target} {state}; "
                 f"{invalidated} planned route(s) affected"
@@ -828,9 +962,21 @@ class World:
             if objective.collected and objective.carrier_id == robot_id
         )
 
-    def _objective_target(self, objective: Objective) -> str:
+    def _objective_target(self, objective: Objective) -> str | None:
         if self._is_transport_artifact(objective) and objective.collected:
-            return objective.delivery_location or objective.location
+            carrier = next(
+                (robot for robot in self.robots if robot.id == objective.carrier_id),
+                None,
+            )
+            if (
+                objective.delivery_location in self.blocked_extraction_points
+                or objective.delivery_location not in self.extraction_points
+            ):
+                route = self._best_extraction_route(
+                    carrier.position if carrier else objective.location
+                )
+                objective.delivery_location = route[0] if route else None
+            return objective.delivery_location
         return objective.location
 
     def _collect_artifact(
@@ -872,6 +1018,8 @@ class World:
         self.search_metrics["calls"] += 1
         options = []
         for room in self.extraction_points:
+            if room in self.blocked_extraction_points:
+                continue
             route = tree.path_to(room)
             if route is None:
                 continue
@@ -887,6 +1035,49 @@ class World:
         payload = f"{self.random_seed}:{self.turn}:{hostile.id}".encode("utf-8")
         stable_seed = int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
         return random.Random(stable_seed).random()
+
+    @staticmethod
+    def _learned_pursuit_probability(hostile: Hostile) -> float:
+        observations = hostile.observed_approaches + hostile.observed_retreats
+        approach_rate = (1 + hostile.observed_approaches) / (2 + observations)
+        adjustment = hostile.learning_rate * (2 * approach_rate - 1)
+        return min(1.0, max(0.0, hostile.pursuit_probability + adjustment))
+
+    def _observe_hostile_learning(
+        self,
+        previous_robot_rooms: dict[str, str],
+        previous_hostile_rooms: dict[str, str],
+        log: list[str],
+    ) -> None:
+        for hostile in self.hostiles:
+            origin = previous_hostile_rooms.get(hostile.id, hostile.position)
+            distances, _ = self._true_search(origin)
+            learned_before = hostile.observed_approaches + hostile.observed_retreats
+            for robot in self.robots:
+                previous_room = previous_robot_rooms.get(robot.id)
+                if robot.health <= 0 or previous_room is None or previous_room == robot.position:
+                    continue
+                old_distance = distances.get(previous_room)
+                new_distance = distances.get(robot.position)
+                if old_distance is None or new_distance is None or old_distance == new_distance:
+                    continue
+                if min(old_distance, new_distance) > hostile.detection_range:
+                    continue
+                if new_distance < old_distance:
+                    hostile.observed_approaches += 1
+                    self.hostile_metrics["learned_approaches"] += 1
+                else:
+                    hostile.observed_retreats += 1
+                    self.hostile_metrics["learned_retreats"] += 1
+                self.hostile_metrics["learned_observations"] += 1
+            learned_after = hostile.observed_approaches + hostile.observed_retreats
+            if learned_after > learned_before:
+                approach_rate = (1 + hostile.observed_approaches) / (2 + learned_after)
+                probability = self._learned_pursuit_probability(hostile)
+                log.append(
+                    f"HOSTILE {hostile.id} learned from {learned_after} robot movement(s): "
+                    f"approach rate {approach_rate:.0%}, pursuit chance {probability:.0%}"
+                )
 
     def _patrol_step(
         self,
@@ -936,6 +1127,7 @@ class World:
                     self.hostile_metrics["minimax_states"] += states
                     pursuing_ids.add(hostile.id)
                 elif hostile.strategy == "probabilistic":
+                    pursuit_probability = self._learned_pursuit_probability(hostile)
                     pursuit_route = self._reconstruct_true_path(target_room, predecessors)
                     pursuit_move = (
                         pursuit_route[1]
@@ -946,7 +1138,7 @@ class World:
                         hostile, hostile.position, predecessors
                     )
                     possible_next_moves[hostile.id] = {pursuit_move, patrol_move}
-                    if self._probabilistic_hostile_roll(hostile) < hostile.pursuit_probability:
+                    if self._probabilistic_hostile_roll(hostile) < pursuit_probability:
                         moves[hostile.id] = pursuit_move
                         intent_targets[hostile.id] = target_room
                         pursuing_ids.add(hostile.id)
@@ -1671,13 +1863,70 @@ class World:
             joint_first_moves = joint_result.first_moves
         elif candidates:
             self.joint_state_metrics["large_map_fallbacks"] += 1
+        cbs_paths: dict[str, list[str]] = {}
+        cbs_arrivals: dict[str, int] = {}
+        if len(candidates) >= 2:
+            if len(candidates) > 8 or len(self.graph) > 2_000:
+                self.coordination_metrics["cbs_fallbacks"] += 1
+            else:
+                safe_graph = {
+                    room: [edge for edge in edges if edge.target not in hostile_rooms]
+                    for room, edges in self.graph.items()
+                }
+                starts = {robot.id: robot.position for _, _, robot, _, _, _, _ in candidates}
+                goals = {robot.id: target for _, _, robot, _, target, _, _ in candidates}
+                cbs_horizon = min(
+                    32,
+                    max(8, max(len(baseline) - 1 for _, _, _, _, _, baseline, _ in candidates) + len(candidates)),
+                )
+                started = perf_counter_ns()
+                cbs_result = conflict_based_search(
+                    safe_graph,
+                    starts,
+                    goals,
+                    max_time=cbs_horizon,
+                    max_high_level_nodes=500,
+                )
+                self.planning_metrics["cbs_ms"] += (perf_counter_ns() - started) / 1_000_000
+                self.coordination_metrics["cbs_calls"] += 1
+                self.coordination_metrics["cbs_high_level_nodes"] += cbs_result.high_level_nodes
+                self.coordination_metrics["cbs_low_level_states"] += cbs_result.low_level_states_expanded
+                self.coordination_metrics["cbs_conflicts_detected"] += cbs_result.conflicts_detected
+                valid_energy_plan = cbs_result.status == "solved"
+                if valid_energy_plan:
+                    for _, _, robot, _, target, _, _ in candidates:
+                        full_path = cbs_result.paths[robot.id][:cbs_result.arrivals[robot.id] + 1]
+                        path_energy = sum(
+                            self.edge(source, destination).energy
+                            for source, destination in zip(full_path, full_path[1:])
+                        )
+                        return_reserve = energy_to_charger.get(
+                            target, math.inf if self.charging_stations else 0.0
+                        )
+                        if path_energy + return_reserve > robot.energy:
+                            valid_energy_plan = False
+                            break
+                if valid_energy_plan:
+                    cbs_paths = {
+                        robot_id: path[:cbs_result.arrivals[robot_id] + 1]
+                        for robot_id, path in cbs_result.paths.items()
+                    }
+                    cbs_arrivals = dict(cbs_result.arrivals)
+                    self.coordination_metrics["cbs_solved"] += 1
+                else:
+                    self.coordination_metrics["cbs_fallbacks"] += 1
         occupancy = Counter(robot.position for robot in self.robots if robot.health > 0)
         reserved_destinations: set[str] = set()
         reserved_edges: set[tuple[str, str]] = set()
-        active_routes = [baseline for _, _, _, _, _, baseline, _ in candidates]
+        active_routes = [
+            cbs_paths.get(robot.id, baseline)
+            for _, _, robot, _, _, baseline, _ in candidates
+        ]
         route_rooms = {room for route in active_routes for room in route[1:]}
         mission_destinations = {target for _, _, _, _, target, _, _ in candidates}
         moving_robot_ids = {robot.id for _, _, robot, _, _, _, _ in candidates}
+        robot_rooms_before_move = {robot.id: robot.position for robot in self.robots}
+        hostile_rooms_before_move = {hostile.id: hostile.position for hostile in self.hostiles}
         self._last_planned_routes = {
             robot.id: baseline
             for _, _, robot, _, _, baseline, _ in candidates
@@ -1730,7 +1979,8 @@ class World:
             log.append(f"{robot.id}: yielded passage to {edge.target} (-{edge.energy:g} energy)")
 
         for _, _, robot, objective, target_room, baseline, task_kind in candidates:
-            planned_joint_move = joint_first_moves.get(robot.id)
+            cbs_path = cbs_paths.get(robot.id)
+            planned_joint_move = None if cbs_path else joint_first_moves.get(robot.id)
             if planned_joint_move == robot.position:
                 planned_joint_move = None
             occupied_by_others = {
@@ -1745,12 +1995,29 @@ class World:
             )
             if baseline_conflict:
                 self.coordination_metrics["prevented_conflicts"] += 1
-            route = self.find_path(
-                robot.position,
-                target_room,
-                forbidden_nodes=forbidden_nodes,
-                forbidden_edges=reserved_edges,
-            ).path
+            if cbs_path is not None and len(cbs_path) > 1 and cbs_path[1] == robot.position:
+                log.append(f"{robot.id}: CBS scheduled a safe wait")
+                continue
+            cbs_step_safe = (
+                cbs_path is not None
+                and len(cbs_path) > 1
+                and cbs_path[1] not in forbidden_nodes
+                and tuple(sorted((robot.position, cbs_path[1]))) not in reserved_edges
+                and not any(
+                    cbs_path[1] == other.position and other.id != robot.id
+                    for other in self.robots if other.health > 0
+                )
+            )
+            route = (
+                cbs_path
+                if cbs_step_safe
+                else self.find_path(
+                    robot.position,
+                    target_room,
+                    forbidden_nodes=forbidden_nodes,
+                    forbidden_edges=reserved_edges,
+                ).path
+            )
 
             if (
                 baseline_conflict
@@ -1828,6 +2095,7 @@ class World:
                 log.append(f"{robot.id}: returning to recharge at {target_room}")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
+        self._observe_hostile_learning(robot_rooms_before_move, hostile_rooms_before_move, log)
         if any(
             hostile.strategy in {"minimax", "probabilistic"}
             for hostile in self.hostiles
@@ -1845,7 +2113,8 @@ class World:
                 self.hostile_metrics["probabilistic_decisions"] += 1
                 log.append(
                     f"HOSTILE {hostile.id} sampled {choice} "
-                    f"(pursuit probability {hostile.pursuit_probability:.0%})"
+                    f"(learned pursuit probability "
+                    f"{self._learned_pursuit_probability(hostile):.0%})"
                 )
             next_room = hostile_moves.get(hostile.id, hostile.position)
             if next_room == hostile.position or next_room not in occupied_hostile_rooms:

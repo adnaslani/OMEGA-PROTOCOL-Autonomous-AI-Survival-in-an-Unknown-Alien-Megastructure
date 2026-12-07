@@ -230,6 +230,88 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.coordination_metrics["rerouted_moves"], 1)
         self.assertEqual(world.coordination_metrics["prevented_conflicts"], 1)
         self.assertEqual(world.coordination_metrics["actual_collisions"], 0)
+        self.assertEqual(world.coordination_metrics["cbs_calls"], 1)
+        self.assertEqual(world.coordination_metrics["cbs_solved"], 1)
+
+    def test_dynamic_events_cover_collapse_hazard_reactor_reveal_and_hostile_change(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "robots": [],
+            "objectives": [],
+            "charging_stations": [{"room": "B", "rate": 4}],
+            "hostiles": [{"id": "H1", "position": "A"}],
+            "events": [
+                {"id": "collapse", "turn": 1, "type": "corridor_collapse", "source": "A", "target": "B"},
+                {"id": "hazard", "turn": 1, "type": "hazard_appearance", "room": "A", "risk": 2},
+                {"id": "reactor", "turn": 1, "type": "reactor_shutdown", "room": "B"},
+                {"id": "reveal", "turn": 1, "type": "reveal_room", "room": "B"},
+                {"id": "behavior", "turn": 1, "type": "hostile_behavior_change", "hostile_id": "H1", "strategy": "probabilistic", "pursuit_probability": 0.3},
+            ],
+        })
+
+        world.step()
+
+        self.assertTrue(world.edge("A", "B").collapsed)
+        self.assertFalse(world.edge("A", "B").open)
+        self.assertEqual(world.room_hazards["A"], 2)
+        self.assertNotIn("B", world.charging_stations)
+        self.assertIn("B", world.discovered)
+        self.assertEqual(world.hostiles[0].strategy, "probabilistic")
+        self.assertEqual(world.event_metrics["corridors_collapsed"], 1)
+        self.assertEqual(world.event_metrics["hazards_added"], 1)
+        self.assertEqual(world.event_metrics["reactors_shutdown"], 1)
+        self.assertEqual(world.event_metrics["rooms_revealed"], 1)
+
+        world.dynamic_events.append({
+            "id": "reopen", "turn": 2, "type": "open_edge", "source": "A", "target": "B"
+        })
+        with self.assertRaisesRegex(ValueError, "collapsed corridor"):
+            world.step()
+
+    def test_blocked_extraction_reassigns_collected_artifact(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}, {"target": "C"}],
+                "B": [{"target": "A"}],
+                "C": [{"target": "A"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 5}],
+            "objectives": [{"id": "O1", "kind": "artifact", "location": "A", "reward": 5, "collected": True, "carrier_id": "R1", "delivery_location": "B"}],
+            "extraction_points": ["B", "C"],
+            "events": [{"id": "block-B", "turn": 1, "type": "block_extraction", "room": "B"}],
+        })
+        world.turn = 1
+
+        world._apply_dynamic_events()
+
+        self.assertEqual(world._objective_target(world.objectives[0]), "C")
+        self.assertEqual(world.objectives[0].delivery_location, "C")
+        self.assertEqual(world.event_metrics["routes_invalidated"], 1)
+
+    def test_probabilistic_hostile_learns_from_observed_robot_approach(self):
+        world = World({
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "C"}],
+            },
+            "robots": [{"id": "R1", "role": "Scout", "position": "D", "energy": 5, "abilities": ["scan"]}],
+            "objectives": [{"id": "O1", "kind": "scan", "location": "C", "reward": 5, "required_ability": "scan"}],
+            "hostiles": [{"id": "H1", "position": "A", "strategy": "probabilistic", "pursuit_probability": 0.5, "detection_range": 3}],
+        })
+
+        world.robots[0].position = "C"
+        events = []
+        world._observe_hostile_learning({"R1": "D"}, {"H1": "A"}, events)
+
+        hostile = world.hostiles[0]
+        self.assertGreater(hostile.observed_approaches, 0)
+        self.assertGreater(world._learned_pursuit_probability(hostile), 0.5)
+        self.assertEqual(world.hostile_metrics["learned_observations"], hostile.observed_approaches + hostile.observed_retreats)
+        self.assertTrue(any("learned from" in event for event in events))
 
     def test_opposing_edge_swap_is_blocked_safely(self):
         world = make_world(

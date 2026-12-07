@@ -322,6 +322,10 @@ def _apply_edge_effects(world: Any, action: dict[str, Any]) -> None:
                     f"action {action.get('id')!r} references a connection that does not exist"
                 )
             for edge in matching:
+                if should_open and getattr(edge, "collapsed", False):
+                    raise ValueError(
+                        f"action {action.get('id')!r} cannot reopen a collapsed corridor"
+                    )
                 edge.known = True
                 edge.open = should_open
 
