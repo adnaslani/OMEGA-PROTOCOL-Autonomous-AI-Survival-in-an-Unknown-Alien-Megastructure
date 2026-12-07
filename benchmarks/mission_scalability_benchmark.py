@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import json
 import sys
 import time
@@ -117,44 +118,131 @@ def measure_complete_extreme(room_count: int = 100_000) -> dict:
     }
 
 
+def build_extreme_load_scenario(room_count: int = 1_000, *, moving_robots: bool = True) -> dict:
+    """Create a complete 100-robot/2,000-objective mission workload."""
+    room_count = max(room_count, 20)
+    data = build_scenario(room_count, 100, 2_000)
+    target_rooms = [
+        f"R{index:06d}"
+        for index in range(0, room_count, max(1, room_count // 20))
+    ][:20]
+    for index, robot in enumerate(data["robots"]):
+        # Keep most of the extreme workload colocated so the full mission
+        # completes quickly, while four robots start one room away to exercise
+        # live routing and joint planning without an artificial traffic jam.
+        cluster = index % len(target_rooms)
+        offset = 1 if moving_robots and index < 4 else 0
+        source = min(room_count - 1, int(target_rooms[cluster][1:]) + offset)
+        robot["position"] = f"R{source:06d}"
+        robot["energy"] = room_count * 2
+        robot["max_energy"] = room_count * 2
+        robot["abilities"] = ["repair"]
+    for index, objective in enumerate(data["objectives"]):
+        objective["location"] = target_rooms[index % len(target_rooms)]
+    return data
+
+
+def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
+    """Run a complete extreme team/objective mission and a 100k-room turn."""
+    print("Running complete mission: 100 robots, 2,000 objectives...", flush=True)
+    data = build_extreme_load_scenario(room_count)
+    world = World(data)
+    started = time.perf_counter()
+    for _ in range(60):
+        world.step()
+        if world.turn % 5 == 0:
+            print(f"  Turn {world.turn}: {sum(item.complete for item in world.objectives):,}/2,000 objectives complete", flush=True)
+        if all(objective.complete for objective in world.objectives):
+            break
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    complete_result = {
+        "measurement_scope": "complete_mission_100_robots_2000_objectives",
+        "rooms": room_count,
+        "robots": len(world.robots),
+        "objectives": len(world.objectives),
+        "mission_complete": int(all(objective.complete for objective in world.objectives)),
+        "turns": world.turn,
+        "elapsed_ms": round(elapsed_ms, 3),
+        "expanded_nodes": world.search_metrics["expanded_nodes"],
+        "joint_states": world.joint_state_metrics["expanded_states"],
+        "joint_reduction_pct": round(world.joint_state_metrics["search_space_reduction_pct"], 3),
+    }
+
+    print("Running one production turn: 100,000 rooms, 100 robots, 2,000 objectives...", flush=True)
+    # Keep the 100k case focused on graph size and assignment throughput. The
+    # separate completed mission above exercises live joint planning on a
+    # smaller map; combining both maxima makes the bounded search impractical.
+    scale_data = build_extreme_load_scenario(100_000, moving_robots=False)
+    scale_world, scale_ms, _ = _run_turn(scale_data)
+    scale_metrics = {
+        "robots": len(scale_world.robots),
+        "objectives": len(scale_world.objectives),
+        "turns": scale_world.turn,
+        "expanded_nodes": scale_world.search_metrics["expanded_nodes"],
+        "joint_states": scale_world.joint_state_metrics["expanded_states"],
+        "joint_reduction_pct": round(scale_world.joint_state_metrics["search_space_reduction_pct"], 3),
+    }
+    del scale_world
+    gc.collect()
+    print("Untraced 100,000-room turn finished; skipping allocation tracing for this extreme workload.", flush=True)
+    scale_result = {
+        "measurement_scope": "production_controller_single_turn_100k_rooms_100_robots_2000_objectives",
+        "rooms": 100_000,
+        "robots": scale_metrics["robots"],
+        "objectives": scale_metrics["objectives"],
+        "mission_complete": 0,
+        "turns": scale_metrics["turns"],
+        "elapsed_ms": round(scale_ms, 3),
+        "peak_memory_bytes": "",
+        "expanded_nodes": scale_metrics["expanded_nodes"],
+        "joint_states": scale_metrics["joint_states"],
+        "joint_reduction_pct": scale_metrics["joint_reduction_pct"],
+    }
+    return complete_result, scale_result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Measure one full mission decision turn on generated connected maps."
     )
     parser.add_argument("--include-extreme", action="store_true", help="also measure a 100,000-room map")
     parser.add_argument("--complete-extreme", action="store_true", help="also complete a small 100,000-room mission")
+    parser.add_argument("--full-extreme", action="store_true", help="run a complete 100-robot/2,000-objective mission and a 100,000-room production turn at the same load")
+    parser.add_argument("--extreme-rooms", type=int, default=1_000, help="map size for the complete high-load mission")
+    parser.add_argument("--extreme-output", type=Path, default=Path("benchmarks/results/mission_extreme.csv"))
     parser.add_argument("--output", type=Path, default=Path("benchmarks/results/mission_scalability.csv"))
     parser.add_argument("--complete-output", type=Path, default=Path("benchmarks/results/mission_scalability_full.csv"))
     args = parser.parse_args()
-    workloads = [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
-    if args.include_extreme:
+    workloads = [] if args.full_extreme else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
+    if args.include_extreme and not args.full_extreme:
         workloads.append((100_000, 10, 50))
     rows = []
     for rooms, robots, objectives in workloads:
         rows.append(measure(rooms, robots, objectives))
 
-    output = args.output if args.output.is_absolute() else ROOT / args.output
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
-        writer.writeheader()
-        writer.writerows(rows)
-    print_title(
-        "Production simulator scalability",
-        "One full World.step planning and movement turn per generated map",
-    )
-    print_section("Measured workloads")
-    print_table(
-        ["Rooms", "Robots", "Objectives", "Time", "Peak memory", "Searches", "Expanded", "Candidate pruning"],
-        [(f"{r['rooms']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
-          f"{r['peak_memory_bytes']:,} bytes", r["search_calls"], f"{r['expanded_nodes']:,}",
-          f"{r['candidate_pruning_pct']:.1f}%") for r in rows],
-    )
-    print_section("Saved data")
-    print_facts([
-        ("CSV file", format_path(output)),
-        ("Measurement scope", "production World.step; one turn, not a complete mission"),
-    ])
+    if rows:
+        output = args.output if args.output.is_absolute() else ROOT / args.output
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        print_title(
+            "Production simulator scalability",
+            "One full World.step planning and movement turn per generated map",
+        )
+        print_section("Measured workloads")
+        print_table(
+            ["Rooms", "Robots", "Objectives", "Time", "Peak memory", "Searches", "Expanded", "Candidate pruning"],
+            [(f"{r['rooms']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
+              f"{r['peak_memory_bytes']:,} bytes", r["search_calls"], f"{r['expanded_nodes']:,}",
+              f"{r['candidate_pruning_pct']:.1f}%") for r in rows],
+        )
+        print_section("Saved data")
+        print_facts([
+            ("CSV file", format_path(output)),
+            ("Measurement scope", "production World.step; one turn, not a complete mission"),
+        ])
     if args.complete_extreme:
         full = measure_complete_extreme()
         full_output = args.complete_output if args.complete_output.is_absolute() else ROOT / args.complete_output
@@ -172,6 +260,27 @@ def main() -> None:
         )
         print(f"CSV file: {format_path(full_output)}")
         print("Scope: production simulator; small one-robot, one-objective mission on a 100,000-room map.")
+    if args.full_extreme:
+        if args.extreme_rooms < 20:
+            parser.error("--extreme-rooms must be at least 20")
+        complete_result, scale_result = measure_extreme_load(args.extreme_rooms)
+        extreme_output = args.extreme_output if args.extreme_output.is_absolute() else ROOT / args.extreme_output
+        extreme_output.parent.mkdir(parents=True, exist_ok=True)
+        with extreme_output.open("w", newline="", encoding="utf-8") as handle:
+            fields = list(dict.fromkeys((*complete_result.keys(), *scale_result.keys())))
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows([complete_result, scale_result])
+        print_section("Full extreme-load validation")
+        print_table(
+            ["Scope", "Rooms", "Robots", "Objectives", "Complete", "Turns", "Runtime", "Peak memory"],
+            [(row["measurement_scope"], f"{row['rooms']:,}", row["robots"], row["objectives"],
+              "yes" if row["mission_complete"] else "one-turn measurement", row["turns"],
+              f"{row['elapsed_ms']:.1f} ms",
+              f"{row['peak_memory_bytes']:,} bytes" if row.get("peak_memory_bytes") else "not measured")
+             for row in (complete_result, scale_result)],
+        )
+        print(f"CSV file: {format_path(extreme_output)}")
 
 
 if __name__ == "__main__":

@@ -190,6 +190,7 @@ class World:
             if not isinstance(action["choice_group"], str) or not action["choice_group"]:
                 raise ValueError("irreversible action choice_group must be a non-empty string")
         self._resolved_irreversible_groups: set[str] = set()
+        self._pending_irreversible_action: tuple[str, str] | None = None
         self.irreversible_metrics = {
             "evaluated": 0, "executed": 0, "declined": 0,
             "search_states": 0, "search_limit_hits": 0, "planned_actions": 0,
@@ -408,6 +409,13 @@ class World:
             "feasible_joint_actions": 0,
             "duplicate_states": 0,
             "pruned_states": 0,
+            "raw_joint_actions": 0,
+            "unique_states": 0,
+            "search_space_reduction_pct": 0.0,
+            "action_limit_hits": 0,
+            "robots_planned": 0,
+            "objectives_planned": 0,
+            "robot_limit_fallbacks": 0,
             "bounded_turns": 0,
             "large_map_fallbacks": 0,
         }
@@ -1331,6 +1339,32 @@ class World:
         trees = {}
         targeted_assignment_search = len(self.graph) > 5000 and len(objectives) <= 4
         targeted_route_cache: dict[tuple[str, str], SearchResult] = {}
+        tree_route_metrics: dict[str, dict[str, tuple[float, int]]] = {}
+
+        def route_energy_and_hops(tree: Any, start: str, goal: str) -> tuple[float, int] | None:
+            metrics = tree_route_metrics.setdefault(start, {start: (0.0, 0)})
+            if goal not in tree.distances:
+                return None
+            chain = []
+            current = goal
+            while current not in metrics:
+                parent = tree.predecessors.get(current)
+                if parent is None:
+                    return None
+                chain.append((parent, current))
+                current = parent
+            energy, hops = metrics[current]
+            for parent, child in reversed(chain):
+                edge_energy = next(
+                    (edge.energy for edge in self.graph.get(parent, [])
+                     if edge.target == child and edge.open and edge.known),
+                    math.inf,
+                )
+                energy += edge_energy
+                hops += 1
+                metrics[child] = (energy, hops)
+            return metrics[goal]
+
         utilities = {}
         active_robots = [
             robot for robot in self.robots
@@ -1406,8 +1440,10 @@ class World:
                     delivery_cost = 0.0
 
                 if tree is not None:
-                    route = tree.path_to(target_room)
                     route_cost = tree.distances.get(target_room, math.inf)
+                    route_metrics = route_energy_and_hops(tree, robot.position, target_room)
+                    route_hops = route_metrics[1] if route_metrics is not None else None
+                    approach_energy = route_metrics[0] if route_metrics is not None else math.inf
                 else:
                     route_key = (robot.position, target_room)
                     route_result = targeted_route_cache.get(route_key)
@@ -1420,13 +1456,17 @@ class World:
                         targeted_route_cache[route_key] = route_result
                     route = route_result.path
                     route_cost = route_result.total_cost
-                if route is None:
+                    route_hops = len(route) - 1 if route is not None else None
+                    approach_energy = (
+                        sum(
+                            self.edge(source, target).energy
+                            for source, target in zip(route, route[1:])
+                        )
+                        if route is not None else math.inf
+                    )
+                if route_hops is None:
                     rejection_reasons[objective.id].append("no currently known safe route")
                     continue
-                approach_energy = sum(
-                    self.edge(source, target).energy
-                    for source, target in zip(route, route[1:])
-                )
                 return_energy = _energy_to_charger.get(
                     return_room, math.inf if self.charging_stations else 0.0
                 )
@@ -1457,7 +1497,7 @@ class World:
                 route_cost += delivery_cost
                 deadline_bonus = 0.0
                 if objective.deadline is not None:
-                    estimated_turns = max(1, len(route) - 1)
+                    estimated_turns = max(1, route_hops)
                     if transport_artifact and not objective.collected:
                         # Approximate delivery turns from the already-computed
                         # delivery cost without another graph search per pair.
@@ -1619,70 +1659,76 @@ class World:
                 pending_groups[group].append(action)
 
         if pending_groups:
-            executable = {
-                action["id"]
-                for actions in pending_groups.values()
-                for action in actions
-                if any(
-                    robot.health > 0 and robot.position == action["room"]
-                    and (not action.get("required_ability")
-                         or action["required_ability"] in robot.capabilities)
-                    for robot in self.robots
+            pending_action = None
+            pending_robot = None
+            if self._pending_irreversible_action is not None:
+                action_id, robot_id = self._pending_irreversible_action
+                pending_action = next(
+                    (action for actions in pending_groups.values() for action in actions
+                     if action["id"] == action_id),
+                    None,
                 )
-            }
-            if not executable:
-                self.planning_metrics["irreversible_evaluation_ms"] += (
-                    perf_counter_ns() - started
-                ) / 1_000_000
-                return
-            plan = plan_irreversible_sequence(
-                self,
-                list(pending_groups.values()),
-                executable_action_ids=executable,
-                horizon=3,
-                state_limit=5000,
-            )
-            self.irreversible_metrics["evaluated"] += plan.evaluated_states
-            self.irreversible_metrics["search_states"] += plan.evaluated_states
-            self.irreversible_metrics["search_limit_hits"] += int(not plan.complete)
-            self.irreversible_metrics["generated_states"] += plan.generated_states
-            self.irreversible_metrics["dominated_states"] += plan.dominated_states
-            self.irreversible_metrics["planned_actions"] = max(
-                self.irreversible_metrics["planned_actions"], len(plan.action_ids)
-            )
-            if plan.action_ids and plan.net_utility > 0:
-                action_id, robot_id = plan.action_ids[0], plan.robot_ids[0]
-                action = next(
-                    action for actions in pending_groups.values() for action in actions
-                    if action["id"] == action_id
+                pending_robot = next((robot for robot in self.robots if robot.id == robot_id), None)
+                if pending_action is None or pending_robot is None or pending_robot.health <= 0:
+                    self._pending_irreversible_action = None
+                    pending_action = pending_robot = None
+
+            if pending_action is None:
+                plan = plan_irreversible_sequence(
+                    self,
+                    list(pending_groups.values()),
+                    executable_action_ids={
+                        action["id"] for actions in pending_groups.values() for action in actions
+                    },
+                    horizon=5,
+                    state_limit=10_000,
+                    allow_first_action_travel=True,
                 )
-                group = action["choice_group"]
-                projected = evaluate_irreversible_action(self, action, robot_id)
-                if not projected.feasible:
-                    self.irreversible_metrics["declined"] += 1
-                else:
-                    evaluation = IrreversibleActionEvaluation(
-                        action_id=action_id,
-                        feasible=True,
-                        recommended=True,
-                        immediate_utility=projected.immediate_utility,
-                        baseline_mission_utility=projected.baseline_mission_utility,
-                        projected_mission_utility=(
-                            projected.baseline_mission_utility + plan.net_utility
-                            - projected.immediate_utility
-                        ),
-                        net_utility=plan.net_utility,
-                        reason="positive value in bounded multi-action lookahead",
+                self.irreversible_metrics["evaluated"] += plan.evaluated_states
+                self.irreversible_metrics["search_states"] += plan.evaluated_states
+                self.irreversible_metrics["search_limit_hits"] += int(not plan.complete)
+                self.irreversible_metrics["generated_states"] += plan.generated_states
+                self.irreversible_metrics["dominated_states"] += plan.dominated_states
+                self.irreversible_metrics["planned_actions"] = max(
+                    self.irreversible_metrics["planned_actions"], len(plan.action_ids)
+                )
+                if plan.action_ids and plan.net_utility > 0:
+                    action_id, robot_id = plan.action_ids[0], plan.robot_ids[0]
+                    pending_action = next(
+                        action for actions in pending_groups.values() for action in actions
+                        if action["id"] == action_id
                     )
-                    apply_recommended_irreversible_action(self, action, robot_id, evaluation)
+                    pending_robot = next(robot for robot in self.robots if robot.id == robot_id)
+                    self._pending_irreversible_action = (action_id, robot_id)
+
+            if pending_action is not None and pending_robot is not None:
+                projected = evaluate_irreversible_action(
+                    self, pending_action, pending_robot.id
+                )
+                if not projected.feasible or not projected.recommended:
+                    self._pending_irreversible_action = None
+                    self.irreversible_metrics["declined"] += 1
+                    log.append(
+                        f"DECISION {pending_action['id']}: cancelled before execution; "
+                        f"{projected.reason}"
+                    )
+                elif pending_robot.position != pending_action["room"]:
+                    log.append(
+                        f"DECISION {pending_action['id']}: {pending_robot.id} assigned to "
+                        f"reach room {pending_action['room']} before execution"
+                    )
+                else:
+                    group = pending_action["choice_group"]
+                    apply_recommended_irreversible_action(
+                        self, pending_action, pending_robot.id, projected
+                    )
                     self._resolved_irreversible_groups.add(group)
+                    self._pending_irreversible_action = None
                     self.irreversible_metrics["executed"] += 1
                     log.append(
-                        f"DECISION {action_id}: executed as first action in a "
-                        f"{len(plan.action_ids)}-action plan (net {plan.net_utility:+.2f})"
+                        f"DECISION {pending_action['id']}: executed at {pending_action['room']} "
+                        f"(net {projected.net_utility:+.2f})"
                     )
-            elif executable:
-                self.irreversible_metrics["declined"] += 1
         self.planning_metrics["irreversible_evaluation_ms"] += (
             perf_counter_ns() - started
         ) / 1_000_000
@@ -1757,7 +1803,20 @@ class World:
             if robot.health <= 0:
                 continue
             objective = assignments.get(robot.id)
-            target_room = self._objective_target(objective) if objective else None
+            decision_action = None
+            if self._pending_irreversible_action is not None:
+                action_id, decision_robot_id = self._pending_irreversible_action
+                if robot.id == decision_robot_id:
+                    decision_action = next(
+                        (action for action in self.irreversible_actions
+                         if action["id"] == action_id),
+                        None,
+                    )
+            if decision_action is not None and robot.position != decision_action["room"]:
+                objective = None
+                target_room = decision_action["room"]
+            else:
+                target_room = self._objective_target(objective) if objective else None
             if objective and robot.position == target_room:
                 if self._is_transport_artifact(objective):
                     if objective.collected:
@@ -1772,10 +1831,16 @@ class World:
                 if "scan" in robot.capabilities:
                     log.extend(self.scan(robot.id))
 
-            target_room = self._objective_target(objective) if objective else None
+            if decision_action is not None and robot.position != decision_action["room"]:
+                target_room = decision_action["room"]
+            else:
+                target_room = self._objective_target(objective) if objective else None
             task_kind = "mission"
             priority_reward = objective.reward if objective else 0.0
-            if objective is None:
+            if decision_action is not None and robot.position != decision_action["room"]:
+                task_kind = "irreversible_decision"
+                priority_reward = max(1.0, float(decision_action.get("reward", 0.0)))
+            if objective is None and decision_action is None:
                 if robot.position in self.charging_stations and robot.energy < robot.max_energy:
                     charged = min(
                         self.charging_stations[robot.position],
@@ -1832,37 +1897,71 @@ class World:
 
         candidates.sort(key=lambda item: (item[0], item[1]))
         joint_first_moves: dict[str, str] = {}
-        if candidates and len(self.graph) <= 500:
+        joint_candidates = candidates[:4]
+        self.joint_state_metrics["robot_limit_fallbacks"] += max(
+            0, len(candidates) - len(joint_candidates)
+        )
+        if joint_candidates:
             started = perf_counter_ns()
+            joint_robot_ids = {candidate[2].id for candidate in joint_candidates}
+            joint_objective_ids = {
+                candidate[3].id for candidate in joint_candidates
+                if candidate[3] is not None
+            }
+            joint_objectives = [
+                objective for objective in self.objectives
+                if objective.id in joint_objective_ids
+                or (objective.collected and objective.carrier_id in joint_robot_ids)
+            ]
             joint_result = search_joint_mission(
                 graph=self.graph,
-                robots=self.robots,
-                objectives=self.objectives,
+                robots=[candidate[2] for candidate in joint_candidates],
+                objectives=joint_objectives,
                 hostiles=self.hostiles,
-                targets={robot.id: target for _, _, robot, _, target, _, _ in candidates},
+                targets={robot.id: target for _, _, robot, _, target, _, _ in joint_candidates},
                 objective_assignments={
                     robot.id: objective.id
-                    for _, _, robot, objective, _, _, _ in candidates
+                    for _, _, robot, objective, _, _, _ in joint_candidates
                     if objective is not None
                 },
                 chargers=self.charging_stations,
                 known_rooms=self.discovered,
-                horizon=3,
-                beam_width=32,
-                state_limit=256,
+                extraction_points=tuple(self.extraction_points),
+                blocked_extraction_points=self.blocked_extraction_points,
+                future_events=self.dynamic_events,
+                current_turn=self.turn,
+                applied_event_ids=self._applied_event_ids,
+                communication_connected=self.communication_connected,
+                communication_restore_turns=self._communication_restore_turns,
+                horizon=5,
+                beam_width=64,
+                state_limit=512,
+                joint_action_limit=50_000,
             )
             self.planning_metrics["joint_state_ms"] += (perf_counter_ns() - started) / 1_000_000
             self.joint_state_metrics["calls"] += 1
             for metric in (
                 "expanded_states", "generated_joint_actions", "feasible_joint_actions",
-                "duplicate_states", "pruned_states",
+                "duplicate_states", "pruned_states", "raw_joint_actions", "unique_states",
+                "action_limit_hits", "robots_planned",
+                "objectives_planned",
             ):
-                self.joint_state_metrics[metric] += getattr(joint_result, metric)
+                source_metric = {
+                    "raw_joint_actions": "generated_joint_actions",
+                    "robots_planned": "robots_planned",
+                    "action_limit_hits": "action_limit_hit",
+                    "objectives_planned": "objectives_planned",
+                }.get(metric, metric)
+                value = getattr(joint_result, source_metric)
+                self.joint_state_metrics[metric] += int(value) if isinstance(value, bool) else value
+            total_raw = self.joint_state_metrics["raw_joint_actions"]
+            total_unique = self.joint_state_metrics["unique_states"]
+            self.joint_state_metrics["search_space_reduction_pct"] = (
+                100.0 * (1.0 - total_unique / total_raw) if total_raw else 0.0
+            )
             if not joint_result.search_complete:
                 self.joint_state_metrics["bounded_turns"] += 1
             joint_first_moves = joint_result.first_moves
-        elif candidates:
-            self.joint_state_metrics["large_map_fallbacks"] += 1
         cbs_paths: dict[str, list[str]] = {}
         cbs_arrivals: dict[str, int] = {}
         if len(candidates) >= 2:
@@ -2047,15 +2146,20 @@ class World:
                 self.edge(source, target).energy
                 for source, target in zip(route, route[1:])
             )
-            if route_energy > robot.energy:
+            action_energy_reserve = (
+                float(decision_action.get("energy_cost", 0.0))
+                if task_kind == "irreversible_decision" and decision_action is not None
+                else 0.0
+            )
+            if route_energy + action_energy_reserve > robot.energy:
                 self.coordination_metrics["blocked_moves"] += 1
-                log.append(f"{robot.id}: insufficient energy for the conflict-free route")
+                log.append(f"{robot.id}: insufficient energy to reach and execute the planned action")
                 continue
 
             edge = self.edge(route[0], route[1])
             if self.charging_stations and (
                 robot.energy - edge.energy
-                < energy_to_charger.get(edge.target, math.inf)
+                < energy_to_charger.get(edge.target, math.inf) + action_energy_reserve
             ):
                 self.coordination_metrics["blocked_moves"] += 1
                 log.append(f"{robot.id}: move would consume its return-to-charge reserve")

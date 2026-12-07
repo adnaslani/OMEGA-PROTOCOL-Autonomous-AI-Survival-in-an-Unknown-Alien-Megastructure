@@ -88,6 +88,57 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.joint_state_metrics["calls"], 1)
         self.assertGreater(world.joint_state_metrics["expanded_states"], 0)
         self.assertGreater(world.joint_state_metrics["generated_joint_actions"], 0)
+        self.assertEqual(
+            world.joint_state_metrics["raw_joint_actions"],
+            world.joint_state_metrics["generated_joint_actions"],
+        )
+        self.assertGreaterEqual(world.joint_state_metrics["search_space_reduction_pct"], 0)
+
+    def test_robot_travels_to_room_before_executing_recommended_permanent_action(self):
+        world = World({
+            "initially_known": ["A", "B", "C"],
+            "initially_known_edges": [["A", "B"], ["B", "C"]],
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C", "open": False}],
+                "C": [{"target": "B", "open": False}],
+            },
+            "robots": [{"id": "R1", "role": "Engineer", "position": "A", "energy": 10, "abilities": ["hack", "repair"]}],
+            "objectives": [{"id": "O1", "kind": "repair", "location": "C", "reward": 20, "required_ability": "repair"}],
+            "irreversible_actions": [{
+                "id": "OPEN_BC", "choice_group": "route", "room": "B",
+                "required_ability": "hack", "energy_cost": 1, "open_edges": [["B", "C"]],
+            }],
+        })
+
+        first_turn = world.step()
+        self.assertEqual(world.robots[0].position, "B")
+        self.assertFalse(world.edge("B", "C").open)
+        self.assertTrue(any("reach room B before execution" in event for event in first_turn))
+
+        second_turn = world.step()
+        self.assertTrue(world.edge("B", "C").open)
+        self.assertEqual(world.irreversible_metrics["executed"], 1)
+        self.assertTrue(any("DECISION OPEN_BC: executed" in event for event in second_turn))
+
+    def test_permanent_action_route_reserves_energy_for_action_cost(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [{"id": "R1", "role": "Engineer", "position": "A", "energy": 1, "abilities": ["hack"]}],
+            "objectives": [],
+            "irreversible_actions": [{
+                "id": "OPEN_B", "choice_group": "route", "room": "B",
+                "required_ability": "hack", "energy_cost": 1, "reward": 100,
+                "open_edges": [["A", "B"]],
+            }],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.robots[0].position, "A")
+        self.assertEqual(world.irreversible_metrics["executed"], 0)
+        self.assertTrue(world.edge("A", "B").open)
+        self.assertFalse(any("assigned to reach room B" in event for event in events))
 
     def test_exploration_strategy_defaults_to_information_gain(self):
         world = World({"graph": {"A": []}, "robots": [], "objectives": []})

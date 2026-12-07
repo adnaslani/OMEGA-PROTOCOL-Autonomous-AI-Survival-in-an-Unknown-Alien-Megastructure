@@ -72,6 +72,59 @@ def maximum_weight_assignment(
     if not robot_count:
         return AssignmentResult({}, 0.0, 0)
 
+    # A zero/negative task can never beat a robot's private idle option. Remove
+    # those edges, then solve disconnected robot/objective groups separately.
+    positive = {pair: value for pair, value in utilities.items() if value > 0}
+    robot_neighbors: dict[str, set[str]] = {robot: set() for robot in robot_ids}
+    objective_neighbors: dict[str, set[str]] = {objective: set() for objective in objective_ids}
+    for (robot, objective), value in positive.items():
+        robot_neighbors[robot].add(objective)
+        objective_neighbors[objective].add(robot)
+
+    components = []
+    unseen = {robot for robot in robot_ids if robot_neighbors[robot]}
+    while unseen:
+        first = min(unseen)
+        component_robots: set[str] = set()
+        component_objectives: set[str] = set()
+        queue = [("robot", first)]
+        while queue:
+            kind, identifier = queue.pop()
+            if kind == "robot":
+                if identifier in component_robots:
+                    continue
+                component_robots.add(identifier)
+                unseen.discard(identifier)
+                queue.extend(("objective", item) for item in robot_neighbors[identifier])
+            else:
+                if identifier in component_objectives:
+                    continue
+                component_objectives.add(identifier)
+                queue.extend(("robot", item) for item in objective_neighbors[identifier])
+        components.append((component_robots, component_objectives))
+
+    if not components:
+        return AssignmentResult({}, 0.0, 0)
+    if len(components) > 1 or any(not robot_neighbors[robot] for robot in robot_ids):
+        assignments: dict[str, str] = {}
+        total = 0.0
+        for component_robots, component_objectives in components:
+            result = maximum_weight_assignment(
+                [robot for robot in robot_ids if robot in component_robots],
+                [objective for objective in objective_ids if objective in component_objectives],
+                {
+                    pair: value for pair, value in positive.items()
+                    if pair[0] in component_robots and pair[1] in component_objectives
+                },
+            )
+            assignments.update(result.assignments)
+            total += result.total_utility
+        return AssignmentResult(assignments, total, len(assignments))
+
+    robot_ids = [robot for robot in robot_ids if robot in components[0][0]]
+    objective_ids = [objective for objective in objective_ids if objective in components[0][1]]
+    utilities = positive
+
     max_utility = max((max(0.0, value) for value in utilities.values()), default=0.0)
     forbidden_cost = (max_utility + 1.0) * (robot_count + 1)
     column_count = len(objective_ids) + robot_count

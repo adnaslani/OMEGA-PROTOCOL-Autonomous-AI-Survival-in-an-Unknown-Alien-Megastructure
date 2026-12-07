@@ -38,12 +38,14 @@ def plan_irreversible_sequence(
     state_limit: int = 5000,
     energy_weight: float = 0.5,
     route_cost_weight: float = 0.25,
+    allow_first_action_travel: bool = False,
 ) -> IrreversiblePlan:
     """Search short sequences of mutually exclusive permanent actions.
 
-    Only a first action that can execute now is considered; later actions may
-    require travel and are evaluated on cloned worlds. Search is bounded by
-    both depth and number of evaluated states and replans after each execution.
+    By default, the first action must be executable from the current room.
+    Production callers may allow travel to the action room; that route and its
+    energy cost are included in evaluation. Later actions may also require
+    travel. Search is bounded and replans after each execution.
     """
     if horizon < 1 or state_limit < 1:
         raise ValueError("horizon and state_limit must be positive")
@@ -114,9 +116,15 @@ def plan_irreversible_sequence(
         if stopped:
             return
         for action in sorted(action_groups[group_index], key=lambda item: item["id"]):
-            if not action_ids and action["id"] not in executable_action_ids:
+            if (
+                not action_ids
+                and not allow_first_action_travel
+                and action["id"] not in executable_action_ids
+            ):
                 continue
             for robot in current.robots:
+                if action.get("robot_id") and action["robot_id"] != robot.id:
+                    continue
                 required = action.get("required_ability")
                 if robot.health <= 0 or (required and required not in robot.capabilities):
                     continue
@@ -208,6 +216,8 @@ def evaluate_irreversible_action(
     robot = next((item for item in world.robots if item.id == robot_id), None)
     if robot is None:
         raise ValueError(f"unknown robot {robot_id!r}")
+    if action.get("robot_id") and action["robot_id"] != robot_id:
+        return _infeasible(action_id, f"action is assigned to robot {action['robot_id']!r}")
     if robot.health <= 0:
         return _infeasible(action_id, "robot is disabled")
     if required_ability and required_ability not in robot.capabilities:
