@@ -1,2 +1,2 @@
 measurement_scope,rooms,edges,robots,objectives,mission_complete,turns,elapsed_ms,expanded_nodes,joint_states,joint_reduction_pct
-complete_mission_large_target_profile,10000,40000,25,250,1,14,7475.308,2600000,0,0.0
+complete_mission_large_target_profile,10000,40000,25,250,1,14,7960.489,2600000,0,0.0
