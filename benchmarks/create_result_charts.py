@@ -195,6 +195,70 @@ def create_charts(output_dir: Path) -> list[Path]:
         note="Percentages are averaged across the 20 paired scenario variants in the CSV.",
     )
 
+    hybrid = read_rows("hybrid_controller.csv")
+    if not hybrid or any(row.get("memory_measured") != "1" for row in hybrid):
+        raise ValueError(
+            "Hybrid-controller memory is missing. Run "
+            "python benchmarks/hybrid_controller_benchmark.py --measure-memory first."
+        )
+    profiles = ("hybrid", "baseline")
+    profile_rows = {
+        profile: [row for row in hybrid if row["profile"] == profile]
+        for profile in profiles
+    }
+    profile_labels = (("hybrid", "Hybrid"), ("baseline", "Simple baseline"))
+
+    created.append(output_dir / "hybrid_controller_quality.svg")
+    grouped_bar_chart(
+        created[-1], "Hybrid controller mission quality", "Paired end-to-end mission outcomes",
+        ["Missions completed", "Objectives completed"],
+        [
+            (label, [
+                100 * mean(profile_rows[profile], "mission_success"),
+                100 * mean(profile_rows[profile], "objective_completion_rate"),
+            ])
+            for profile, label in profile_labels
+        ],
+        "Completion rate", percent=True,
+        note=f"Averages from {len({row['seed'] for row in hybrid})} paired, seeded maps; each mission is capped at 30 turns.",
+    )
+
+    created.append(output_dir / "hybrid_controller_runtime.svg")
+    grouped_bar_chart(
+        created[-1], "Hybrid controller runtime", "Mean full-simulation runtime per paired mission",
+        ["Mission runtime"],
+        [(label, [mean(profile_rows[profile], "elapsed_ms")]) for profile, label in profile_labels],
+        "Runtime (ms)",
+        note="Runtime is measured without memory tracing; results depend on the machine and Python version.",
+    )
+
+    created.append(output_dir / "hybrid_controller_memory.svg")
+    grouped_bar_chart(
+        created[-1], "Hybrid controller memory", "Peak traced Python memory per mission",
+        ["Mission memory"],
+        [
+            (label, [mean(profile_rows[profile], "peak_python_memory_bytes") / (1024 * 1024)])
+            for profile, label in profile_labels
+        ],
+        "Peak Python memory (MiB)",
+        note="Includes World construction and the simulation; excludes the prebuilt scenario input and interpreter baseline.",
+    )
+
+    created.append(output_dir / "hybrid_controller_search.svg")
+    grouped_bar_chart(
+        created[-1], "Hybrid controller search effort", "Mean states expanded by planning components",
+        ["Joint mission states", "Navigation search nodes"],
+        [
+            (label, [
+                mean(profile_rows[profile], "joint_expanded_states"),
+                mean(profile_rows[profile], "path_search_expanded_nodes"),
+            ])
+            for profile, label in profile_labels
+        ],
+        "Expanded states / nodes",
+        note="The baseline disables joint-state lookahead; its navigation-search work is still counted.",
+    )
+
     multi = read_rows("multi_agent.csv")
     scenarios = list(dict.fromkeys(row["scenario"] for row in multi))
     created.append(output_dir / "multi_agent_cost.svg")

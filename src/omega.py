@@ -174,6 +174,7 @@ class World:
         assignment_strategy: str = "optimal",
         exploration_strategy: str = "information_gain",
         joint_search_enabled: bool = True,
+        coordination_strategy: str = "cbs",
     ):
         if assignment_strategy not in {"optimal", "greedy"}:
             raise ValueError("assignment_strategy must be 'optimal' or 'greedy'")
@@ -181,9 +182,12 @@ class World:
             raise ValueError("exploration_strategy must be 'information_gain' or 'nearest'")
         if not isinstance(joint_search_enabled, bool):
             raise ValueError("joint_search_enabled must be a boolean")
+        if coordination_strategy not in {"cbs", "prioritized"}:
+            raise ValueError("coordination_strategy must be 'cbs' or 'prioritized'")
         self.assignment_strategy = assignment_strategy
         self.exploration_strategy = exploration_strategy
         self.joint_search_enabled = joint_search_enabled
+        self.coordination_strategy = coordination_strategy
         if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
             raise ValueError("scenario must contain a graph object")
         self.random_seed = data.get("seed", 0)
@@ -646,6 +650,7 @@ class World:
             "cbs_calls": 0,
             "cbs_solved": 0,
             "cbs_fallbacks": 0,
+            "prioritized_calls": 0,
             "cbs_high_level_nodes": 0,
             "cbs_low_level_states": 0,
             "cbs_conflicts_detected": 0,
@@ -2649,7 +2654,9 @@ class World:
             if self.communication_connected[candidate[2].id]
         ]
         if len(connected_candidates) >= 2:
-            if (
+            if self.coordination_strategy == "prioritized":
+                self.coordination_metrics["prioritized_calls"] += 1
+            elif (
                 len(connected_candidates) > 8
                 or len(self.graph) > 2_000
                 or any(
