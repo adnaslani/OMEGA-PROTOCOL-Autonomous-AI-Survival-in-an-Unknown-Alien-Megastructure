@@ -94,6 +94,74 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         )
         self.assertGreaterEqual(world.joint_state_metrics["search_space_reduction_pct"], 0)
 
+    def test_energy_cache_restores_battery_and_leaves_excess_in_room(self):
+        world = World({
+            "graph": {"A": [{"target": "B", "energy": 1}], "B": []},
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 2, "max_energy": 5}],
+            "objectives": [],
+            "resources": [{"id": "cell-1", "kind": "energy", "room": "B", "amount": 5}],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.robots[0].position, "B")
+        self.assertEqual(world.robots[0].energy, 5)
+        self.assertEqual(world.energy_recovered, 4)
+        self.assertEqual(world.resources[0].amount, 1)
+        self.assertFalse(world.resources[0].collected)
+        self.assertTrue(any("recovered +4 energy" in event for event in events))
+
+    def test_hidden_equipment_cache_is_revealed_recovered_and_enables_objective(self):
+        world = World({
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [{
+                "id": "R1", "role": "Scout", "position": "A", "energy": 5,
+                "abilities": ["scan"], "cargo_capacity": 1, "equipment_capacity": 1,
+            }],
+            "objectives": [{
+                "id": "O1", "kind": "repair", "location": "B", "reward": 12,
+                "required_ability": "repair",
+            }],
+            "resources": [{
+                "id": "kit-cache", "kind": "equipment", "room": "B",
+                "item": {"id": "repair-kit", "weight": 1, "grants": ["repair"]},
+            }],
+        })
+
+        first_turn = world.step()
+
+        self.assertTrue(world.resources[0].known)
+        self.assertTrue(world.resources[0].collected)
+        self.assertIn("repair", world.robots[0].capabilities)
+        self.assertEqual(world.resource_metrics["equipment_recovered"], 1)
+        self.assertEqual(world.equipment_metrics["assigned_items"], 1)
+        self.assertEqual(world.robots[0].position, "B")
+        self.assertFalse(world.objectives[0].complete)
+        self.assertTrue(any("discovered equipment cache kit-cache" in event for event in first_turn))
+
+        world.step()
+
+        self.assertTrue(world.objectives[0].complete)
+
+    def test_equipment_cache_is_not_targeted_without_courier_capacity(self):
+        world = World({
+            "graph": {"A": [{"target": "B"}], "B": []},
+            "robots": [{"id": "R1", "role": "Scout", "position": "A", "energy": 5, "equipment_capacity": 1, "cargo_capacity": 0}],
+            "objectives": [],
+            "resources": [{
+                "id": "kit-cache", "kind": "equipment", "room": "B",
+                "item": {"id": "repair-kit", "weight": 1, "grants": ["repair"]},
+            }],
+        })
+
+        world.step()
+
+        self.assertEqual(world.robots[0].position, "A")
+        self.assertFalse(world.resources[0].collected)
+        self.assertEqual(world.equipment_pool, [])
+
     def test_robot_travels_to_room_before_executing_recommended_permanent_action(self):
         world = World({
             "initially_known": ["A", "B", "C"],

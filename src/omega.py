@@ -108,6 +108,18 @@ class Objective:
     deadline: int | None = None
 
 
+@dataclass
+class MissionResource:
+    id: str
+    kind: str
+    room: str
+    amount: float = 0.0
+    item: dict[str, Any] | None = None
+    value: float | None = None
+    collected: bool = False
+    known: bool = False
+
+
 class World:
     def __init__(
         self,
@@ -172,12 +184,96 @@ class World:
             not isinstance(item, dict) for item in self.equipment_pool
         ):
             raise ValueError("equipment_pool must be a list of objects")
+        equipment_ids = set()
         for item in self.equipment_pool:
+            if not isinstance(item.get("id"), str) or not item["id"]:
+                raise ValueError("equipment item IDs must be non-empty strings")
+            if item["id"] in equipment_ids:
+                raise ValueError(f"equipment item ID {item['id']!r} must be unique")
+            equipment_ids.add(item["id"])
             grants = item.get("grants", [])
             if not isinstance(grants, list) or any(
                 not isinstance(ability, str) or not ability for ability in grants
             ):
                 raise ValueError("equipment grants must be a list of ability names")
+        raw_resources = data.get("resources", [])
+        if not isinstance(raw_resources, list) or any(
+            not isinstance(resource, dict) for resource in raw_resources
+        ):
+            raise ValueError("resources must be a list of objects")
+        self.resources: list[MissionResource] = []
+        resource_ids: set[str] = set()
+        for raw_resource in raw_resources:
+            resource_id = raw_resource.get("id")
+            kind = raw_resource.get("kind")
+            room = raw_resource.get("room")
+            if not isinstance(resource_id, str) or not resource_id:
+                raise ValueError("resource IDs must be non-empty strings")
+            if resource_id in resource_ids:
+                raise ValueError(f"resource ID {resource_id!r} must be unique")
+            resource_ids.add(resource_id)
+            if kind not in {"energy", "equipment"}:
+                raise ValueError(
+                    f"resource {resource_id!r} kind must be 'energy' or 'equipment'"
+                )
+            if room not in self.graph:
+                raise ValueError(f"resource {resource_id!r} references an unknown room")
+            raw_value = raw_resource.get("value")
+            known = raw_resource.get("known", False)
+            if not isinstance(known, bool):
+                raise ValueError(f"resource {resource_id!r} known must be a boolean")
+            if raw_value is not None and (
+                not isinstance(raw_value, (int, float))
+                or isinstance(raw_value, bool)
+                or not math.isfinite(raw_value)
+                or raw_value < 0
+            ):
+                raise ValueError(f"resource {resource_id!r} value must be finite and non-negative")
+            if kind == "energy":
+                amount = raw_resource.get("amount")
+                if (
+                    not isinstance(amount, (int, float))
+                    or isinstance(amount, bool)
+                    or not math.isfinite(amount)
+                    or amount <= 0
+                ):
+                    raise ValueError(f"energy resource {resource_id!r} amount must be finite and positive")
+                resource = MissionResource(
+                    resource_id, kind, room, amount=float(amount),
+                    value=float(raw_value) if raw_value is not None else None,
+                    known=known,
+                )
+            else:
+                item = raw_resource.get("item")
+                if not isinstance(item, dict):
+                    raise ValueError(f"equipment resource {resource_id!r} must define an item")
+                item_id = item.get("id")
+                weight = item.get("weight")
+                grants = item.get("grants", [])
+                if not isinstance(item_id, str) or not item_id:
+                    raise ValueError(f"equipment resource {resource_id!r} item ID must be non-empty")
+                if item_id in equipment_ids:
+                    raise ValueError(f"equipment item ID {item_id!r} must be unique")
+                equipment_ids.add(item_id)
+                if not isinstance(weight, int) or isinstance(weight, bool) or weight <= 0:
+                    raise ValueError(f"equipment resource {resource_id!r} weight must be a positive integer")
+                if not isinstance(grants, list) or any(
+                    not isinstance(ability, str) or not ability for ability in grants
+                ):
+                    raise ValueError(f"equipment resource {resource_id!r} grants must be a list of ability names")
+                if "value" in item and (
+                    not isinstance(item["value"], (int, float))
+                    or isinstance(item["value"], bool)
+                    or not math.isfinite(item["value"])
+                    or item["value"] < 0
+                ):
+                    raise ValueError(f"equipment resource {resource_id!r} item value must be finite and non-negative")
+                resource = MissionResource(
+                    resource_id, kind, room, item=deepcopy(item),
+                    value=float(raw_value) if raw_value is not None else None,
+                    known=known,
+                )
+            self.resources.append(resource)
         raw_actions = data.get("irreversible_actions", [])
         if not isinstance(raw_actions, list) or any(not isinstance(action, dict) for action in raw_actions):
             raise ValueError("irreversible_actions must be a list of objects")
@@ -321,6 +417,8 @@ class World:
             | robot_starts
             | visible_endpoints
         )
+        for resource in self.resources:
+            resource.known = resource.known or resource.room in self.discovered
         self._initial_discovered = set(self.discovered)
         raw_scoring_weights = data.get("scoring", {})
         if not isinstance(raw_scoring_weights, dict):
@@ -357,7 +455,16 @@ class World:
             raise ValueError("scan_energy must be finite and non-negative")
         self.energy_consumed = 0.0
         self.energy_recharged = 0.0
+        self.energy_recovered = 0.0
         self.recharge_metrics = {"turns": 0, "energy": 0.0}
+        self.resource_metrics = {
+            "discovered": 0,
+            "energy_pickups": 0,
+            "energy_gained": 0.0,
+            "equipment_recovered": 0,
+            "equipment_reallocations": 0,
+            "recovery_task_assignments": 0,
+        }
         self.dynamic_events = sorted(data.get("events", []), key=lambda event: event["turn"])
         self._applied_event_ids: set[str] = set()
         self.blocked_extraction_points: set[str] = set()
@@ -473,6 +580,167 @@ class World:
     @staticmethod
     def _edge_key(first: str, second: str) -> frozenset[str]:
         return frozenset((first, second))
+
+    def _reveal_resources_in_room(self, room: str, log: list[str], robot_id: str) -> None:
+        for resource in self.resources:
+            if resource.room == room and not resource.known:
+                resource.known = True
+                self.resource_metrics["discovered"] += 1
+                log.append(f"{robot_id}: discovered {resource.kind} cache {resource.id} at {room}")
+
+    def _collect_resources_at_room(self, robot: Robot, log: list[str]) -> None:
+        """Collect known resources at a robot's location and reallocate recovered gear."""
+        if robot.health <= 0:
+            return
+        self._reveal_resources_in_room(robot.position, log, robot.id)
+        for resource in sorted(self.resources, key=lambda item: item.id):
+            if resource.collected or not resource.known or resource.room != robot.position:
+                continue
+            if resource.kind == "energy":
+                gained = min(resource.amount, max(0.0, robot.max_energy - robot.energy))
+                if gained <= 1e-9:
+                    continue
+                robot.energy += gained
+                resource.amount = max(0.0, resource.amount - gained)
+                resource.collected = resource.amount <= 1e-9
+                self.energy_recovered += gained
+                self.resource_metrics["energy_pickups"] += 1
+                self.resource_metrics["energy_gained"] += gained
+                log.append(
+                    f"RESOURCE {resource.id}: {robot.id} recovered +{gained:g} energy "
+                    f"({robot.energy:g}/{robot.max_energy:g})"
+                )
+                if not resource.collected:
+                    log.append(
+                        f"RESOURCE {resource.id}: {resource.amount:g} energy remains at {robot.position}"
+                    )
+                continue
+
+            item = resource.item
+            if item is None:
+                continue
+            weight = float(item["weight"])
+            if self._carried_weight(robot.id) + weight > robot.cargo_capacity:
+                log.append(
+                    f"RESOURCE {resource.id}: {robot.id} cannot carry equipment "
+                    f"{item['id']} (cargo capacity exceeded)"
+                )
+                continue
+            recovered_item = deepcopy(item)
+            if "value" not in recovered_item and resource.value is not None:
+                recovered_item["value"] = resource.value
+            self.equipment_pool.append(recovered_item)
+            resource.collected = True
+            self.resource_metrics["equipment_recovered"] += 1
+            log.append(
+                f"RESOURCE {resource.id}: {robot.id} recovered equipment {item['id']}"
+            )
+            previous_loadouts = {
+                teammate.id: tuple(teammate.equipment) for teammate in self.robots
+            }
+            strategy = self.equipment_metrics.get("strategy", "dynamic_programming")
+            self.allocate_equipment(strategy=strategy)
+            if any(
+                previous_loadouts[teammate.id] != tuple(teammate.equipment)
+                for teammate in self.robots
+            ):
+                self.resource_metrics["equipment_reallocations"] += 1
+            recipient = next(
+                (teammate.id for teammate in self.robots if item["id"] in teammate.equipment),
+                None,
+            )
+            if recipient is not None:
+                log.append(
+                    f"RESOURCE {item['id']}: loadout allocated to {recipient}; "
+                    "new abilities affect assignment next turn"
+                )
+            else:
+                log.append(
+                    f"RESOURCE {item['id']}: recovered but not equipped "
+                    "(no useful capacity or mission need)"
+                )
+
+    def _resource_recovery_target(
+        self,
+        robot: Robot,
+        hostile_rooms: set[str],
+        energy_to_charger: dict[str, float],
+        reserved_resources: set[str],
+    ) -> tuple[str, float, MissionResource] | None:
+        """Choose a feasible known cache by useful value per travel energy."""
+        choices = []
+        for resource in self.resources:
+            if (
+                not resource.known
+                or resource.collected
+                or resource.id in reserved_resources
+                or not self.communication_connected[robot.id]
+            ):
+                continue
+            path = self.find_path(
+                robot.position, resource.room, forbidden_nodes=hostile_rooms
+            ).path
+            if not path or len(path) < 2:
+                continue
+            route_energy = sum(
+                self.edge(source, target).energy
+                for source, target in zip(path, path[1:])
+            )
+            if route_energy > robot.energy:
+                continue
+            energy_at_arrival = robot.energy - route_energy
+            if resource.kind == "energy":
+                expected_gain = min(
+                    resource.amount, max(0.0, robot.max_energy - energy_at_arrival)
+                )
+                if expected_gain <= 1e-9:
+                    continue
+                default_value = expected_gain
+                energy_after_pickup = min(robot.max_energy, energy_at_arrival + resource.amount)
+            else:
+                item = resource.item
+                if item is None:
+                    continue
+                weight = float(item["weight"])
+                if (
+                    self._carried_weight(robot.id) + weight > robot.cargo_capacity
+                    or not any(teammate.equipment_capacity >= weight for teammate in self.robots)
+                    or any(existing["id"] == item["id"] for existing in self.equipment_pool)
+                ):
+                    continue
+                grants = set(item.get("grants", []))
+                unsupplied_objectives = [
+                    objective for objective in self.objectives
+                    if not objective.complete
+                    and objective.required_ability in grants
+                    and not any(
+                        teammate.health > 0
+                        and objective.required_ability in teammate.capabilities
+                        for teammate in self.robots
+                    )
+                ]
+                if resource.value is not None:
+                    default_value = resource.value
+                elif "value" in item:
+                    default_value = float(item["value"])
+                else:
+                    default_value = sum(max(0.0, obj.reward) for obj in unsupplied_objectives)
+                if default_value <= 0:
+                    continue
+                energy_after_pickup = energy_at_arrival
+            if self.charging_stations and energy_after_pickup < energy_to_charger.get(
+                resource.room, math.inf
+            ):
+                continue
+            value = resource.value if resource.value is not None else default_value
+            if value <= 0:
+                continue
+            priority = value / max(1.0, route_energy)
+            choices.append((-priority, resource.id, resource.room, resource))
+        if not choices:
+            return None
+        priority, _, room, resource = min(choices)
+        return room, -priority, resource
 
     def allocate_equipment(
         self, *, strategy: str = "dynamic_programming", node_limit: int = 100_000
@@ -590,6 +858,7 @@ class World:
                 messages.append(f"{robot.id}: discovered room {edge.target} from {robot.position}")
             else:
                 messages.append(f"{robot.id}: mapped connection {robot.position}-{edge.target}")
+            self._reveal_resources_in_room(edge.target, messages, robot.id)
         self.invalidate_navigation_cache(
             changed_sources={robot.position, *(edge.target for edge in unknown_edges)}
         )
@@ -1572,6 +1841,29 @@ class World:
                 continue
             compatible = compatible_robots[objective.id]
             if not compatible:
+                recoverable_equipment = any(
+                    resource.kind == "equipment"
+                    and not resource.collected
+                    and objective.required_ability in set(resource.item.get("grants", []))
+                    and any(
+                        robot.health > 0
+                        and robot.cargo_capacity >= float(resource.item.get("weight", math.inf))
+                        for robot in self.robots
+                    )
+                    and any(
+                        robot.health > 0
+                        and robot.equipment_capacity >= int(resource.item.get("weight", math.inf))
+                        for robot in self.robots
+                    )
+                    for resource in self.resources
+                    if resource.item is not None
+                )
+                if recoverable_equipment:
+                    self.objective_diagnostics[objective.id] = {
+                        "status": "waiting",
+                        "reason": "a recoverable equipment cache may provide the required ability",
+                    }
+                    continue
                 disconnected_compatible = [
                     robot for robot in self.robots
                     if robot.health > 0
@@ -1741,6 +2033,8 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
+        for robot in sorted(self.robots, key=lambda item: item.id):
+            self._collect_resources_at_room(robot, log)
         offline_robots = [
             robot for robot in self.robots
             if robot.health > 0 and not self.communication_connected[robot.id]
@@ -1802,6 +2096,7 @@ class World:
                 )
         self._reported_objective_diagnostics = dict(self.objective_diagnostics)
         candidates = []
+        reserved_resources: set[str] = set()
 
         for robot in self.robots:
             if robot.health <= 0:
@@ -1865,25 +2160,37 @@ class World:
                     log.extend(self.scan(robot.id))
                     frontier = self._frontier_target(robot, hostile_rooms, energy_to_charger)
 
-                return_energy = energy_to_charger.get(robot.position, math.inf)
-                needs_recharge = (
-                    bool(self.charging_stations)
-                    and robot.energy < robot.max_energy
-                    and (frontier is None or robot.energy <= return_energy + self.scan_energy)
+                resource_task = self._resource_recovery_target(
+                    robot, hostile_rooms, energy_to_charger, reserved_resources
                 )
-                if (
-                    needs_recharge
-                    and return_energy <= robot.energy
-                    and robot.position in energy_next_hop
-                    and energy_next_hop[robot.position] != robot.position
-                ):
-                    target_room = energy_next_hop[robot.position]
-                    task_kind = "recharge"
-                    priority_reward = math.inf
-                elif frontier is not None:
-                    target_room, information_gain = frontier
-                    task_kind = "exploration"
-                    priority_reward = 0.25 * information_gain
+                if resource_task is not None:
+                    target_room, priority_reward, resource = resource_task
+                    reserved_resources.add(resource.id)
+                    task_kind = "resource_recovery"
+                    self.resource_metrics["recovery_task_assignments"] += 1
+                    log.append(
+                        f"{robot.id}: assigned to recover {resource.kind} cache {resource.id}"
+                    )
+                else:
+                    return_energy = energy_to_charger.get(robot.position, math.inf)
+                    needs_recharge = (
+                        bool(self.charging_stations)
+                        and robot.energy < robot.max_energy
+                        and (frontier is None or robot.energy <= return_energy + self.scan_energy)
+                    )
+                    if (
+                        needs_recharge
+                        and return_energy <= robot.energy
+                        and robot.position in energy_next_hop
+                        and energy_next_hop[robot.position] != robot.position
+                    ):
+                        target_room = energy_next_hop[robot.position]
+                        task_kind = "recharge"
+                        priority_reward = math.inf
+                    elif frontier is not None:
+                        target_room, information_gain = frontier
+                        task_kind = "exploration"
+                        priority_reward = 0.25 * information_gain
             if target_room is None or target_room == robot.position:
                 continue
 
@@ -1901,9 +2208,12 @@ class World:
 
         candidates.sort(key=lambda item: (item[0], item[1]))
         joint_first_moves: dict[str, str] = {}
-        joint_candidates = candidates[:4]
+        joint_eligible_candidates = [
+            candidate for candidate in candidates if candidate[6] != "resource_recovery"
+        ]
+        joint_candidates = joint_eligible_candidates[:4]
         self.joint_state_metrics["robot_limit_fallbacks"] += max(
-            0, len(candidates) - len(joint_candidates)
+            0, len(joint_eligible_candidates) - len(joint_candidates)
         )
         if joint_candidates and self.joint_search_enabled:
             started = perf_counter_ns()
@@ -2186,6 +2496,8 @@ class World:
             robot.energy -= edge.energy
             self.energy_consumed += edge.energy
             self.discovered.add(robot.position)
+            self._reveal_resources_in_room(robot.position, log, robot.id)
+            self._collect_resources_at_room(robot, log)
             log.append(f"{robot.id} -> {robot.position} (-{edge.energy:g} energy)")
 
             if objective is not None and self._is_transport_artifact(objective):
@@ -2201,6 +2513,8 @@ class World:
                 log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
             elif task_kind == "recharge":
                 log.append(f"{robot.id}: returning to recharge at {target_room}")
+            elif task_kind == "resource_recovery":
+                log.append(f"{robot.id}: moving to recover resources at {target_room}")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
         self._observe_hostile_learning(robot_rooms_before_move, hostile_rooms_before_move, log)

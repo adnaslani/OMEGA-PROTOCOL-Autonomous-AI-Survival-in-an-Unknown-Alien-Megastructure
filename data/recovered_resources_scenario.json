@@ -1,0 +1,39 @@
+{
+  "seed": 41,
+  "initially_known": ["A"],
+  "initially_known_edges": [],
+  "graph": {
+    "A": [{"target": "B", "energy": 1}],
+    "B": [{"target": "A", "energy": 1}]
+  },
+  "robots": [
+    {
+      "id": "R1",
+      "role": "Scout",
+      "position": "A",
+      "energy": 5,
+      "max_energy": 8,
+      "abilities": ["scan"],
+      "cargo_capacity": 1,
+      "equipment_capacity": 1
+    }
+  ],
+  "objectives": [
+    {
+      "id": "O1",
+      "kind": "repair",
+      "location": "B",
+      "reward": 12,
+      "required_ability": "repair"
+    }
+  ],
+  "resources": [
+    {"id": "cell-1", "kind": "energy", "room": "B", "amount": 3},
+    {
+      "id": "kit-cache",
+      "kind": "equipment",
+      "room": "B",
+      "item": {"id": "repair-kit", "weight": 1, "grants": ["repair"]}
+    }
+  ]
+}

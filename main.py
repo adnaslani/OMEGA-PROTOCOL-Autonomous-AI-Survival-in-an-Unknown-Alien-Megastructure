@@ -92,6 +92,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print_facts([
         ("Energy used", f"{world.energy_consumed:g}"),
         ("Energy recharged", f"{world.energy_recharged:g}"),
+        ("Mission resources", f"{world.resource_metrics['discovered']} discovered; {world.resource_metrics['energy_pickups']} energy caches collected (+{world.resource_metrics['energy_gained']:g} energy); {world.resource_metrics['equipment_recovered']} equipment items recovered; {world.resource_metrics['equipment_reallocations']} loadout changes"),
         ("Scans", f"{world.exploration_metrics['scans']} ({world.exploration_metrics['rooms_revealed']} new rooms found)"),
         ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated; {world.event_metrics['robots_damaged']} robots damaged; {world.event_metrics['corridors_collapsed']} corridors collapsed; {world.event_metrics['hazards_added']} hazards; {world.event_metrics['reactors_shutdown']} reactors shut down; {world.event_metrics['extraction_points_blocked']} extraction points blocked"),
         ("Communications", f"{world.communication_metrics['outage_events']} outages; {world.communication_metrics['offline_robot_turns']} robot-turns offline; {world.communication_metrics['reconnections']} reconnects; {world.communication_metrics['assignment_reconciliations']} reconciled"),
