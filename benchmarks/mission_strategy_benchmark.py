@@ -144,11 +144,17 @@ def main() -> None:
         seed = args.seed + index
         variant = build_variant(template, seed)
         for strategy in ("greedy", "optimal"):
+            print(
+                f"Scenario {index + 1}/{args.scenarios} (seed {seed}), "
+                f"{strategy}: running runtime and memory measurements...",
+                flush=True,
+            )
             metrics = simulate(variant, strategy, args.max_turns)
             memory_metrics = simulate(variant, strategy, args.max_turns, measure_memory=True)
             metrics["peak_memory_bytes"] = memory_metrics["peak_memory_bytes"]
             results[strategy].append(metrics)
             rows.append({"scenario": index + 1, "seed": seed, "strategy": strategy, **metrics})
+            print(f"Scenario {index + 1}/{args.scenarios}, {strategy}: complete", flush=True)
 
     output = args.output if args.output.is_absolute() else ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)

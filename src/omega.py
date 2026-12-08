@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import random
 from time import perf_counter_ns
-from typing import Any
+from typing import Any, Sequence
 
 from src.decision_planning import (
     apply_recommended_irreversible_action,
@@ -568,6 +568,9 @@ class World:
             "outage_events": 0,
             "offline_robot_turns": 0,
             "local_task_turns": 0,
+            "local_route_plans": 0,
+            "local_safety_waits": 0,
+            "local_no_route_turns": 0,
             "reconnections": 0,
             "assignment_reconciliations": 0,
             "map_reconciliations": 0,
@@ -859,15 +862,20 @@ class World:
         """Choose a feasible known cache by useful value per travel energy."""
         choices = []
         for resource in self.resources:
+            known_to_robot = (
+                resource.id in self.robot_known_resources[robot.id]
+                if not self.communication_connected[robot.id]
+                else resource.known
+            )
             if (
-                not resource.known
+                not known_to_robot
                 or resource.collected
                 or resource.id in reserved_resources
-                or not self.communication_connected[robot.id]
             ):
                 continue
             path = self.find_path(
-                robot.position, resource.room, forbidden_nodes=hostile_rooms
+                robot.position, resource.room, forbidden_nodes=hostile_rooms,
+                robot_id=robot.id,
             ).path
             if not path or len(path) < 2:
                 continue
@@ -1242,6 +1250,16 @@ class World:
                         raise ValueError(
                             f"Dynamic event {event_id!r} duration must be a positive integer"
                         )
+                    if self.turn == 1 and any(
+                        self._cached_objective_ids[robot_id] is None
+                        for robot_id in robot_ids
+                    ):
+                        # A mission begins with a synchronized assignment; a
+                        # blackout at turn 1 interrupts that already-issued task.
+                        initial_assignments = self.assign(strategy=self.assignment_strategy)
+                        for connected_id, objective in initial_assignments.items():
+                            if self.communication_connected[connected_id]:
+                                self._cached_objective_ids[connected_id] = objective.id
                     restore_turn = self.turn + duration
                     for robot_id in robot_ids:
                         self.communication_connected[robot_id] = False
@@ -2227,6 +2245,22 @@ class World:
     def edge(self, source: str, target: str) -> Edge:
         return next(edge for edge in self.graph[source] if edge.target == target)
 
+    def _path_energy(self, path: Sequence[str]) -> float | None:
+        """Return movement energy for a route, treating CBS waits as free."""
+        total = 0.0
+        for source, target in zip(path, path[1:]):
+            if source == target:
+                continue
+            edge = next(
+                (edge for edge in self.graph.get(source, ())
+                 if edge.target == target and edge.open),
+                None,
+            )
+            if edge is None:
+                return None
+            total += edge.energy
+        return total
+
     def _consider_irreversible_actions(self, log: list[str]) -> None:
         started = perf_counter_ns()
         pending_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2250,6 +2284,20 @@ class World:
                     self._pending_irreversible_action = None
                     pending_action = pending_robot = None
 
+            if (
+                pending_action is not None
+                and pending_robot is not None
+                and not self.communication_connected[pending_robot.id]
+            ):
+                log.append(
+                    f"COMMS {pending_robot.id}: retaining cached permanent decision "
+                    f"{pending_action['id']} until reconnection"
+                )
+                self.planning_metrics["irreversible_evaluation_ms"] += (
+                    perf_counter_ns() - started
+                ) / 1_000_000
+                return
+
             if pending_action is None:
                 plan = plan_irreversible_sequence(
                     self,
@@ -2260,6 +2308,10 @@ class World:
                     horizon=5,
                     state_limit=10_000,
                     allow_first_action_travel=True,
+                    eligible_robot_ids={
+                        robot.id for robot in self.robots
+                        if self.communication_connected[robot.id] and robot.health > 0
+                    },
                 )
                 self.irreversible_metrics["evaluated"] += plan.evaluated_states
                 self.irreversible_metrics["search_states"] += plan.evaluated_states
@@ -2384,7 +2436,9 @@ class World:
                 continue
             robot_energy_to_charger = energy_to_charger
             robot_energy_next_hop = energy_next_hop
-            if not self.communication_connected[robot.id]:
+            is_offline = not self.communication_connected[robot.id]
+            robot_hostile_rooms = hostile_rooms if not is_offline else set()
+            if is_offline:
                 (
                     robot_energy_to_charger,
                     robot_energy_next_hop,
@@ -2451,15 +2505,19 @@ class World:
                 if "scan" in robot.capabilities:
                     log.extend(self.scan(robot.id))
                     frontier = self._frontier_target(
-                        robot, hostile_rooms, robot_energy_to_charger
+                        robot, robot_hostile_rooms, robot_energy_to_charger
                     )
 
                 resource_task = self._resource_recovery_target(
-                    robot, hostile_rooms, energy_to_charger, reserved_resources
+                    robot,
+                    robot_hostile_rooms,
+                    robot_energy_to_charger,
+                    reserved_resources if not is_offline else set(),
                 )
                 if resource_task is not None:
                     target_room, priority_reward, resource = resource_task
-                    reserved_resources.add(resource.id)
+                    if not is_offline:
+                        reserved_resources.add(resource.id)
                     task_kind = "resource_recovery"
                     self.resource_metrics["recovery_task_assignments"] += 1
                     log.append(
@@ -2489,10 +2547,15 @@ class World:
                 continue
 
             baseline = self.find_path(
-                robot.position, target_room, forbidden_nodes=hostile_rooms,
+                robot.position, target_room, forbidden_nodes=robot_hostile_rooms,
                 robot_id=robot.id,
             ).path
             if not baseline or len(baseline) < 2:
+                if is_offline:
+                    self.communication_metrics["local_no_route_turns"] += 1
+                    log.append(
+                        f"COMMS {robot.id}: no route to its cached task in the local map"
+                    )
                 continue
             baseline_energy = sum(
                 self.edge(source, target).energy
@@ -2503,7 +2566,10 @@ class World:
                 (-priority, robot.id, robot, objective, target_room, baseline, task_kind)
             )
 
-        candidates.sort(key=lambda item: (item[0], item[1]))
+        candidates.sort(key=lambda item: (
+            not self.communication_connected[item[2].id],
+            item[1] if not self.communication_connected[item[2].id] else item[0],
+        ))
         joint_first_moves: dict[str, str] = {}
         joint_eligible_candidates = [
             candidate for candidate in candidates
@@ -2578,14 +2644,17 @@ class World:
             joint_first_moves = joint_result.first_moves
         cbs_paths: dict[str, list[str]] = {}
         cbs_arrivals: dict[str, int] = {}
-        if len(candidates) >= 2:
+        connected_candidates = [
+            candidate for candidate in candidates
+            if self.communication_connected[candidate[2].id]
+        ]
+        if len(connected_candidates) >= 2:
             if (
-                len(candidates) > 8
+                len(connected_candidates) > 8
                 or len(self.graph) > 2_000
                 or any(
                     robot.movement_speed > 1
-                    or not self.communication_connected[robot.id]
-                    for _, _, robot, _, _, _, _ in candidates
+                    for _, _, robot, _, _, _, _ in connected_candidates
                 )
             ):
                 self.coordination_metrics["cbs_fallbacks"] += 1
@@ -2594,11 +2663,11 @@ class World:
                     room: [edge for edge in edges if edge.target not in hostile_rooms]
                     for room, edges in self.graph.items()
                 }
-                starts = {robot.id: robot.position for _, _, robot, _, _, _, _ in candidates}
-                goals = {robot.id: target for _, _, robot, _, target, _, _ in candidates}
+                starts = {robot.id: robot.position for _, _, robot, _, _, _, _ in connected_candidates}
+                goals = {robot.id: target for _, _, robot, _, target, _, _ in connected_candidates}
                 cbs_horizon = min(
                     32,
-                    max(8, max(len(baseline) - 1 for _, _, _, _, _, baseline, _ in candidates) + len(candidates)),
+                    max(8, max(len(baseline) - 1 for _, _, _, _, _, baseline, _ in connected_candidates) + len(connected_candidates)),
                 )
                 started = perf_counter_ns()
                 cbs_result = conflict_based_search(
@@ -2615,12 +2684,12 @@ class World:
                 self.coordination_metrics["cbs_conflicts_detected"] += cbs_result.conflicts_detected
                 valid_energy_plan = cbs_result.status == "solved"
                 if valid_energy_plan:
-                    for _, _, robot, _, target, _, _ in candidates:
+                    for _, _, robot, _, target, _, _ in connected_candidates:
                         full_path = cbs_result.paths[robot.id][:cbs_result.arrivals[robot.id] + 1]
-                        path_energy = sum(
-                            self.edge(source, destination).energy
-                            for source, destination in zip(full_path, full_path[1:])
-                        )
+                        path_energy = self._path_energy(full_path)
+                        if path_energy is None:
+                            valid_energy_plan = False
+                            break
                         return_reserve = energy_to_charger.get(
                             target, math.inf if self.charging_stations else 0.0
                         )
@@ -2641,10 +2710,12 @@ class World:
         reserved_edges: set[tuple[str, str]] = set()
         active_routes = [
             cbs_paths.get(robot.id, baseline)
-            for _, _, robot, _, _, baseline, _ in candidates
+            for _, _, robot, _, _, baseline, _ in connected_candidates
         ]
         route_rooms = {room for route in active_routes for room in route[1:]}
-        mission_destinations = {target for _, _, _, _, target, _, _ in candidates}
+        mission_destinations = {
+            target for _, _, _, _, target, _, _ in connected_candidates
+        }
         moving_robot_ids = {robot.id for _, _, robot, _, _, _, _ in candidates}
         robot_rooms_before_move = {robot.id: robot.position for robot in self.robots}
         hostile_rooms_before_move = {hostile.id: hostile.position for hostile in self.hostiles}
@@ -2702,8 +2773,11 @@ class World:
             log.append(f"{robot.id}: yielded passage to {edge.target} (-{edge.energy:g} energy)")
 
         for _, _, robot, objective, target_room, baseline, task_kind in candidates:
+            is_offline = not self.communication_connected[robot.id]
             cbs_path = cbs_paths.get(robot.id)
-            planned_joint_move = None if cbs_path else joint_first_moves.get(robot.id)
+            planned_joint_move = (
+                None if is_offline or cbs_path else joint_first_moves.get(robot.id)
+            )
             if planned_joint_move == robot.position:
                 planned_joint_move = None
             occupied_by_others = {
@@ -2713,15 +2787,15 @@ class World:
             }
             forbidden_nodes = occupied_by_others | reserved_destinations | hostile_rooms
             intended_edge = tuple(sorted((robot.position, baseline[1])))
-            baseline_conflict = (
+            baseline_conflict = not is_offline and (
                 baseline[1] in forbidden_nodes or intended_edge in reserved_edges
             )
             if baseline_conflict:
                 self.coordination_metrics["prevented_conflicts"] += 1
-            if cbs_path is not None and len(cbs_path) > 1 and cbs_path[1] == robot.position:
+            if not is_offline and cbs_path is not None and len(cbs_path) > 1 and cbs_path[1] == robot.position:
                 log.append(f"{robot.id}: CBS scheduled a safe wait")
                 continue
-            cbs_step_safe = (
+            cbs_step_safe = not is_offline and (
                 cbs_path is not None
                 and len(cbs_path) > 1
                 and cbs_path[1] not in forbidden_nodes
@@ -2731,17 +2805,23 @@ class World:
                     for other in self.robots if other.health > 0
                 )
             )
-            route = (
-                cbs_path
-                if cbs_step_safe
-                else self.find_path(
-                    robot.position,
-                    target_room,
-                    forbidden_nodes=forbidden_nodes,
-                    forbidden_edges=reserved_edges,
-                    robot_id=robot.id,
-                ).path
-            )
+            if is_offline:
+                # This is the robot's own local plan. The simulator will enforce
+                # immediate physical safety, but will not reroute it around teammates.
+                route = baseline
+                self.communication_metrics["local_route_plans"] += 1
+            else:
+                route = (
+                    cbs_path
+                    if cbs_step_safe
+                    else self.find_path(
+                        robot.position,
+                        target_room,
+                        forbidden_nodes=forbidden_nodes,
+                        forbidden_edges=reserved_edges,
+                        robot_id=robot.id,
+                    ).path
+                )
 
             if (
                 baseline_conflict
@@ -2811,12 +2891,19 @@ class World:
                     log.append(f"{robot.id}: local route is blocked at {source}-{destination}")
                     break
                 if (
-                    destination in hostile_rooms
+                    (not is_offline and destination in hostile_rooms)
                     or occupancy[destination] > 0
                     or destination in reserved_destinations
                     or edge_key in reserved_edges
                 ):
-                    log.append(f"{robot.id}: stopped before conflict at {destination}")
+                    if is_offline:
+                        self.communication_metrics["local_safety_waits"] += 1
+                        log.append(
+                            f"COMMS {robot.id}: local safety wait at {destination}; "
+                            "another robot occupies or just used that space"
+                        )
+                    else:
+                        log.append(f"{robot.id}: stopped before conflict at {destination}")
                     break
                 if robot.energy < edge.energy:
                     log.append(f"{robot.id}: stopped; insufficient energy for {source}-{destination}")

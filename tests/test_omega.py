@@ -41,6 +41,63 @@ class NavigationTests(unittest.TestCase):
 
 
 class AssignmentAndSimulationTests(unittest.TestCase):
+    def test_offline_robots_plan_locally_then_reconcile_conflicting_routes(self):
+        world = World({
+            "initially_known": ["A", "B", "C", "D"],
+            "initially_known_edges": [["A", "B"], ["B", "C"], ["B", "D"], ["D", "C"]],
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}, {"target": "D"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "B"}, {"target": "C"}],
+            },
+            "robots": [
+                {"id": "R1", "role": "Engineer", "position": "A", "energy": 10,
+                 "abilities": ["repair"]},
+                {"id": "R2", "role": "Scout", "position": "C", "energy": 10,
+                 "abilities": ["scan"]},
+            ],
+            "objectives": [
+                {"id": "O1", "kind": "repair", "location": "C", "reward": 8,
+                 "required_ability": "repair"},
+                {"id": "O2", "kind": "scan", "location": "A", "reward": 8,
+                 "required_ability": "scan"},
+            ],
+            "events": [{
+                "id": "blackout", "turn": 1, "type": "communication_loss",
+                "robot_ids": ["R1", "R2"], "duration": 2,
+            }],
+        })
+        first_turn = world.step()
+
+        self.assertEqual([robot.position for robot in world.robots], ["B", "C"])
+        self.assertEqual(world.communication_metrics["local_route_plans"], 2)
+        self.assertEqual(world.communication_metrics["local_safety_waits"], 1)
+        self.assertEqual(world.coordination_metrics["cbs_calls"], 0)
+        self.assertTrue(any("local safety wait at B" in event for event in first_turn))
+
+        second_turn = world.step()
+        self.assertEqual([robot.position for robot in world.robots], ["B", "C"])
+        self.assertEqual(world.communication_metrics["local_safety_waits"], 3)
+        self.assertEqual(world.coordination_metrics["cbs_calls"], 0)
+
+        world.step()
+
+        self.assertTrue(all(world.communication_connected.values()))
+        self.assertEqual(world.communication_metrics["assignment_reconciliations"], 2)
+        self.assertEqual(world.coordination_metrics["cbs_calls"], 1)
+        self.assertNotEqual([robot.position for robot in world.robots], ["B", "C"])
+
+    def test_cbs_route_energy_counts_moves_but_not_waits(self):
+        world = make_world({
+            "A": [{"target": "B", "energy": 2}],
+            "B": [],
+            "C": [],
+        })
+
+        self.assertEqual(world._path_energy(["A", "A", "B"]), 2)
+        self.assertIsNone(world._path_energy(["A", "C"]))
+
     def test_live_joint_search_avoids_a_shared_destination(self):
         world = make_world(
             {

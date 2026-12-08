@@ -18,11 +18,11 @@
 <rect x="235.5" y="542.0" width="205.6" height="123.0" rx="7" fill="#137C8B"/>
 <text x="338.3" y="532.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">7.5</text>
 <text x="338.3" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">100 rooms / 99 links</text>
-<rect x="632.2" y="370.2" width="205.6" height="294.8" rx="7" fill="#137C8B"/>
-<text x="735.0" y="360.2" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">18.0</text>
+<rect x="632.2" y="368.9" width="205.6" height="296.1" rx="7" fill="#137C8B"/>
+<text x="735.0" y="358.9" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">18.1</text>
 <text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">1,000 rooms / 999 links</text>
-<rect x="1028.9" y="345.3" width="205.6" height="319.7" rx="7" fill="#137C8B"/>
-<text x="1131.7" y="335.3" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">19.6</text>
+<rect x="1028.9" y="343.4" width="205.6" height="321.6" rx="7" fill="#137C8B"/>
+<text x="1131.7" y="333.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">19.7</text>
 <text x="1131.7" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">10,000 rooms / 9,999 links</text>
 <rect x="577.5" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
 <text x="610.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">One-turn mission</text>

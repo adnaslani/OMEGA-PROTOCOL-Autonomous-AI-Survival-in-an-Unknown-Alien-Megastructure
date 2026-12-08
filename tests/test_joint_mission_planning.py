@@ -5,6 +5,22 @@ from src.omega import Edge, Objective, Robot, World
 
 
 class JointMissionPlanningTests(unittest.TestCase):
+    def test_robot_without_assigned_goal_keeps_well_formed_wait_action(self):
+        result = search_joint_mission(
+            graph={"A": [Edge("B")], "B": [Edge("A")]},
+            robots=[Robot("R1", "Scout", "A", 5)],
+            objectives=[],
+            hostiles=[],
+            targets={},
+            objective_assignments={},
+            chargers={},
+            known_rooms={"A", "B"},
+            horizon=2,
+        )
+
+        self.assertEqual(result.first_moves, {})
+        self.assertGreater(result.generated_joint_actions, 0)
+
     def test_future_resource_hazard_and_communication_events_are_forecast(self):
         graph = {"A": [Edge("B")], "B": [Edge("A")]}
         forecast = _forecast_events(

@@ -5,13 +5,17 @@
       {"target": "A", "cost": 1, "energy": 1},
       {"target": "C", "cost": 1, "energy": 1}
     ],
-    "C": [{"target": "B", "cost": 1, "energy": 1}]
+    "C": [
+      {"target": "B", "cost": 1, "energy": 1},
+      {"target": "D", "cost": 1, "energy": 1}
+    ],
+    "D": [{"target": "C", "cost": 1, "energy": 1}]
   },
   "robots": [
     {"id": "R1", "role": "Scout", "position": "A", "energy": 10, "abilities": ["scan"]}
   ],
   "objectives": [
-    {"id": "O1", "kind": "repair", "location": "C", "reward": 8, "required_ability": "scan"}
+    {"id": "O1", "kind": "repair", "location": "D", "reward": 8, "required_ability": "scan"}
   ],
   "events": [
     {

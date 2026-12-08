@@ -39,6 +39,7 @@ def plan_irreversible_sequence(
     energy_weight: float = 0.5,
     route_cost_weight: float = 0.25,
     allow_first_action_travel: bool = False,
+    eligible_robot_ids: set[str] | None = None,
 ) -> IrreversiblePlan:
     """Search short sequences of mutually exclusive permanent actions.
 
@@ -123,6 +124,8 @@ def plan_irreversible_sequence(
             ):
                 continue
             for robot in current.robots:
+                if eligible_robot_ids is not None and robot.id not in eligible_robot_ids:
+                    continue
                 if action.get("robot_id") and action["robot_id"] != robot.id:
                     continue
                 required = action.get("required_ability")

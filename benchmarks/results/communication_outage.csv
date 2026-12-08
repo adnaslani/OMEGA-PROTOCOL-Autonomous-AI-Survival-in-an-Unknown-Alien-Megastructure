@@ -1,5 +1,5 @@
-measurement_scope,outage_turns,mission_complete,objectives_completed,objective_count,mission_turns,score,energy_consumed,offline_robot_turns,local_task_turns,reconnections,assignment_reconciliations
-production_controller_command_link_outage,0,1,1,1,2,17.7982,2.0,0,0,0,0
-production_controller_command_link_outage,1,1,1,1,3,17.7979,2.0,1,0,1,1
-production_controller_command_link_outage,2,1,1,1,4,17.7976,2.0,2,0,1,1
-production_controller_command_link_outage,4,1,1,1,6,17.797,2.0,4,0,1,1
+measurement_scope,outage_turns,mission_complete,objectives_completed,objective_count,mission_turns,score,energy_consumed,offline_robot_turns,local_task_turns,local_route_plans,local_safety_waits,local_no_route_turns,blocked_moves,prevented_conflicts,actual_collisions,cbs_calls,cbs_solved,reconnections,assignment_reconciliations
+production_controller_command_link_outage,0,1,2,2,3,25.4958,5.0,0,0,0,0,0,0,1,0,2,2,0,0
+production_controller_command_link_outage,1,1,2,2,3,25.4957,5.0,2,2,2,1,0,1,1,0,2,2,2,2
+production_controller_command_link_outage,2,1,2,2,4,25.495,5.0,4,4,4,3,0,3,1,0,2,2,2,2
+production_controller_command_link_outage,4,1,2,2,6,25.4936,5.0,8,8,8,7,0,7,1,0,2,2,2,2

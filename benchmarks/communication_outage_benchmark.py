@@ -18,7 +18,7 @@ def run_case(template: dict, outage_turns: int, max_turns: int) -> dict:
         "id": f"benchmark-outage-{outage_turns}",
         "turn": 1,
         "type": "communication_loss",
-        "robot_ids": ["R1"],
+        "robot_ids": [robot["id"] for robot in scenario["robots"]],
         "duration": outage_turns,
     }]
     world = World(scenario)
@@ -38,6 +38,14 @@ def run_case(template: dict, outage_turns: int, max_turns: int) -> dict:
         "energy_consumed": round(world.energy_consumed, 4),
         "offline_robot_turns": world.communication_metrics["offline_robot_turns"],
         "local_task_turns": world.communication_metrics["local_task_turns"],
+        "local_route_plans": world.communication_metrics["local_route_plans"],
+        "local_safety_waits": world.communication_metrics["local_safety_waits"],
+        "local_no_route_turns": world.communication_metrics["local_no_route_turns"],
+        "blocked_moves": world.coordination_metrics["blocked_moves"],
+        "prevented_conflicts": world.coordination_metrics["prevented_conflicts"],
+        "actual_collisions": world.coordination_metrics["actual_collisions"],
+        "cbs_calls": world.coordination_metrics["cbs_calls"],
+        "cbs_solved": world.coordination_metrics["cbs_solved"],
         "reconnections": world.communication_metrics["reconnections"],
         "assignment_reconciliations": world.communication_metrics["assignment_reconciliations"],
     }
@@ -56,7 +64,7 @@ def main() -> None:
     if any(duration < 0 for duration in args.durations) or args.max_turns < 1:
         parser.error("outage durations must be non-negative and max turns must be positive")
 
-    template_path = ROOT / "data" / "communication_outage_scenario.json"
+    template_path = ROOT / "data" / "decentralized_outage_scenario.json"
     template = json.loads(template_path.read_text(encoding="utf-8"))
     rows = [run_case(template, duration, args.max_turns) for duration in args.durations]
     output = args.output if args.output.is_absolute() else ROOT / args.output
@@ -66,20 +74,21 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
 
-    print_title("Communication outage benchmark", "Same production mission; blackout duration varies")
+    print_title("Decentralized outage benchmark", "Local robot plans; blackout duration varies")
     print_section("Results")
     print_table(
-        ["Outage", "Complete", "Goals", "Turns", "Energy", "Offline robot-turns", "Local-task turns", "Reconciled"],
+        ["Outage", "Complete", "Goals", "Turns", "Energy", "Local plans", "Local waits", "Blocked", "Collisions", "CBS solved", "Reconciled"],
         [("none" if row["outage_turns"] == 0 else f"{row['outage_turns']} turns",
           "yes" if row["mission_complete"] else "no",
           f"{row['objectives_completed']}/{row['objective_count']}",
-          row["mission_turns"], row["energy_consumed"], row["offline_robot_turns"],
-          row["local_task_turns"], row["assignment_reconciliations"])
+          row["mission_turns"], row["energy_consumed"], row["local_route_plans"],
+          row["local_safety_waits"], row["blocked_moves"], row["actual_collisions"],
+          row["cbs_solved"], row["assignment_reconciliations"])
          for row in rows],
     )
     print_section("Saved data")
     print(f"CSV file: {format_path(output)}")
-    print("Scope: production World simulation; command dispatch is interrupted, while map sharing and safe movement coordination remain centralized.")
+    print("Scope: production World; offline robots follow cached tasks and private routes, wait on local safety checks, then reconcile maps and assignments after reconnection.")
 
 
 if __name__ == "__main__":

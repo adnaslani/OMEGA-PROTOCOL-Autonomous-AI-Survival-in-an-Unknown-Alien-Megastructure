@@ -237,7 +237,7 @@ def search_joint_mission(
                         goal_distances = distances_to(goal)
                         options.sort(key=lambda pair: (goal_distances.get(pair[0], 10_000), pair[0]))
                     else:
-                        options = [(room, 0.0)]
+                        options = [(room, 0.0, 0.0)]
                     options = options[:5]
                 options_by_robot.append(options)
 
