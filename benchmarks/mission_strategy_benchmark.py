@@ -9,6 +9,7 @@ import statistics
 import sys
 import time
 import tracemalloc
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,52 @@ def build_variant(template: dict, seed: int) -> dict:
     return data
 
 
+def mission_failure_analysis(world: World, max_turns: int) -> dict[str, object]:
+    """Summarize why unfinished objectives and missions did not succeed."""
+    incomplete = [objective for objective in world.objectives if not objective.complete]
+    reason_counts: Counter[str] = Counter()
+    status_counts: Counter[str] = Counter()
+    for objective in incomplete:
+        diagnostic = world.objective_diagnostics.get(objective.id, {})
+        status = str(diagnostic.get("status", "undetermined"))
+        status_counts[status] += 1
+        reason = str(diagnostic.get("reason", "no objective diagnosis recorded"))
+        if world.turn >= max_turns and status in {"assigned", "assigned_offline"}:
+            reason = "turn limit reached while objective was assigned"
+        reason_counts[reason] += 1
+
+    if world.mission_success:
+        finish_reason = "completed"
+    elif any(robot.permanently_lost for robot in world.robots):
+        finish_reason = "one or more robots permanently lost"
+    elif world.mission_finished and any(
+        world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
+        for objective in incomplete
+    ):
+        finish_reason = "mission ended after diagnosing impossible objectives"
+    elif any(not objective.complete for objective in world.objectives):
+        finish_reason = (
+            "turn limit reached with unfinished objectives"
+            if world.turn >= max_turns and not world.mission_finished
+            else "mission ended with unfinished objectives"
+        )
+    elif world.extraction_points and any(
+        robot.health > 0 and not robot.destroyed and not robot.extracted
+        for robot in world.robots
+    ):
+        finish_reason = "surviving robots were not extracted"
+    else:
+        finish_reason = "mission ended without meeting all success conditions"
+
+    return {
+        "mission_finish_reason": finish_reason,
+        "objectives_impossible": status_counts["impossible"],
+        "objectives_waiting": status_counts["waiting"],
+        "objectives_assigned_unfinished": status_counts["assigned"] + status_counts["assigned_offline"],
+        "objective_failure_reasons": json.dumps(dict(sorted(reason_counts.items())), ensure_ascii=False),
+    }
+
+
 def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool = False) -> dict:
     world = World(data, assignment_strategy=strategy)
     if measure_memory:
@@ -71,6 +118,7 @@ def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool 
         )
         for objective in world.objectives
     )
+    failure_analysis = mission_failure_analysis(world, max_turns)
     return {
         "mission_success": int(world.mission_success),
         "extracted_robots": sum(robot.extracted for robot in world.robots),
@@ -79,6 +127,7 @@ def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool 
         "objectives_total": total,
         "objective_completion_rate": completed / total if total else 1.0,
         "failed_objectives": failed,
+        **failure_analysis,
         "score": round(world.score, 4),
         "turns": world.turn,
         "explored_rooms": len(world.discovered),
@@ -180,13 +229,78 @@ def main() -> None:
             "Greedy" if strategy == "greedy" else "Optimal matching",
             f"{success_rate:.1f}%", f"{completion:.1f}%", f"{score:.2f}",
             f"{turns:.1f}",
+            f"{statistics.mean(row['failed_objectives'] for row in measurements):.2f}",
+            f"{statistics.mean(row['energy_consumed'] for row in measurements):.2f}",
+            f"{statistics.mean(row['blocked_moves'] for row in measurements):.1f}",
             f"{statistics.mean(row['average_replanning_ms'] for row in measurements):.3f} ms/turn",
             f"{elapsed:.2f} ms", f"{peak_memory:,.0f} bytes",
         ))
     print_table(
-        ["Strategy", "Missions complete", "Objectives complete", "Mean score", "Mean turns", "Mean replanning", "Mean time", "Peak memory"],
+        ["Strategy", "Missions complete", "Objectives complete", "Mean score", "Mean turns", "Mean failed", "Mean energy", "Blocked moves", "Mean replanning", "Mean time", "Peak memory"],
         summary_rows,
     )
+    paired: dict[int, dict[str, dict]] = {}
+    for row in rows:
+        paired.setdefault(int(row["scenario"]), {})[row["strategy"]] = row
+    comparisons = {"objectives_completed": Counter(), "mission_success": Counter(), "score": Counter()}
+    for pair in paired.values():
+        if set(pair) != {"greedy", "optimal"}:
+            continue
+        for metric, counts in comparisons.items():
+            difference = float(pair["optimal"][metric]) - float(pair["greedy"][metric])
+            counts["optimal_better" if difference > 0 else "greedy_better" if difference < 0 else "tied"] += 1
+    print_section("Paired outcome comparison")
+    print_table(
+        ["Metric", "Optimal better", "Tied", "Greedy better"],
+        [(metric.replace("_", " "), counts["optimal_better"], counts["tied"], counts["greedy_better"])
+         for metric, counts in comparisons.items()],
+    )
+    def primary_reason(row: dict) -> str:
+        reasons = json.loads(row["objective_failure_reasons"])
+        if not reasons:
+            return "none"
+        reason, count = max(reasons.items(), key=lambda item: item[1])
+        short = {
+            "turn limit reached while objective was assigned": "assigned at turn cap",
+            "feasible, but left unassigned by the utility optimizer": "left unassigned",
+            "no currently known safe route from the artifact to extraction": "artifact route unavailable",
+        }.get(reason, reason)
+        return f"{count}x {short}"
+
+    different_pairs = []
+    for seed, pair in sorted(paired.items()):
+        if set(pair) != {"greedy", "optimal"}:
+            continue
+        greedy, optimal = pair["greedy"], pair["optimal"]
+        if (
+            greedy["objectives_completed"] == optimal["objectives_completed"]
+            and greedy["mission_success"] == optimal["mission_success"]
+        ):
+            continue
+        different_pairs.append((
+            seed,
+            f"{greedy['objectives_completed']}/{greedy['objectives_total']} vs {optimal['objectives_completed']}/{optimal['objectives_total']}",
+            f"{greedy['mission_success']} vs {optimal['mission_success']}",
+            f"{greedy['blocked_moves']} vs {optimal['blocked_moves']}",
+            f"{greedy['energy_consumed']} vs {optimal['energy_consumed']}",
+            primary_reason(greedy), primary_reason(optimal),
+        ))
+    print_section("Seeds with different mission outcomes")
+    if different_pairs:
+        print_table(
+            ["Seed", "Goals G/O", "Success G/O", "Blocked G/O", "Energy G/O", "Main cause G", "Main cause O"],
+            different_pairs,
+        )
+    else:
+        print_facts([("Seed-level differences", "none")])
+    print_section("Unfinished objective reasons")
+    reason_rows = []
+    for strategy, measurements in results.items():
+        reasons: Counter[str] = Counter()
+        for row in measurements:
+            reasons.update(json.loads(row["objective_failure_reasons"]))
+        reason_rows.extend((strategy, reason, count) for reason, count in reasons.most_common())
+    print_table(["Strategy", "Reason", "Unfinished objectives"], reason_rows or [("-", "none", 0)])
     print_section("Saved data")
     print_facts([
         ("Run records", f"{len(rows)} ({args.scenarios} scenarios x 2 strategies)"),

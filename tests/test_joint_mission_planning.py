@@ -2,9 +2,41 @@ import unittest
 
 from src.joint_mission_planning import _forecast_events, search_joint_mission
 from src.omega import Edge, Objective, Robot, World
+from benchmarks.mission_scalability_benchmark import build_extreme_load_scenario
 
 
 class JointMissionPlanningTests(unittest.TestCase):
+    @staticmethod
+    def _moving_team_world(robot_count):
+        data = build_extreme_load_scenario(
+            100,
+            robot_count=robot_count,
+            objective_count=robot_count * 2,
+            moving_robots=False,
+        )
+        for index, robot in enumerate(data["robots"]):
+            robot["position"] = f"R{(index % 20) * 5 + 1:06d}"
+        return World(data)
+
+    def test_live_joint_search_plans_all_eight_supported_robots(self):
+        world = self._moving_team_world(8)
+
+        world.step()
+
+        self.assertEqual(world.joint_state_metrics["robots_planned"], 8)
+        self.assertEqual(world.joint_state_metrics["robot_limit_fallbacks"], 0)
+        self.assertGreater(world.joint_state_metrics["expanded_states"], 0)
+
+    def test_ninth_robot_uses_joint_and_cbs_fallbacks(self):
+        world = self._moving_team_world(9)
+
+        world.step()
+
+        self.assertEqual(world.joint_state_metrics["robots_planned"], 8)
+        self.assertEqual(world.joint_state_metrics["robot_limit_fallbacks"], 1)
+        self.assertEqual(world.coordination_metrics["cbs_fallbacks"], 1)
+        self.assertEqual(world.coordination_metrics["cbs_calls"], 0)
+
     def test_robot_without_assigned_goal_keeps_well_formed_wait_action(self):
         result = search_joint_mission(
             graph={"A": [Edge("B")], "B": [Edge("A")]},

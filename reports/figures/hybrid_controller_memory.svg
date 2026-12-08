@@ -15,10 +15,10 @@
 <line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
 <text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">1.1</text>
 <text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Peak Python memory (MiB)</text>
-<rect x="366.6" y="269.0" width="308.4" height="396.0" rx="7" fill="#137C8B"/>
-<text x="520.8" y="259.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">0.9</text>
-<rect x="795.0" y="652.4" width="308.4" height="12.6" rx="7" fill="#E27D60"/>
-<text x="949.2" y="642.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">0.0</text>
+<rect x="366.6" y="268.9" width="308.4" height="396.1" rx="7" fill="#137C8B"/>
+<text x="520.8" y="258.9" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">0.9</text>
+<rect x="795.0" y="652.3" width="308.4" height="12.7" rx="7" fill="#E27D60"/>
+<text x="949.2" y="642.3" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">0.0</text>
 <text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">Mission memory</text>
 <rect x="455.0" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
 <text x="488.0" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">Hybrid</text>

@@ -943,6 +943,37 @@ class AssignmentAndSimulationTests(unittest.TestCase):
 
         self.assertGreater(world.hostile_metrics["minimax_states"], 0)
 
+    def test_minimax_depth_is_configurable_and_validated(self):
+        graph = {f"R{i}": [] for i in range(8)}
+        for index in range(7):
+            graph[f"R{index}"].append({"target": f"R{index + 1}"})
+            graph[f"R{index + 1}"].append({"target": f"R{index}"})
+
+        def expanded_at_depth(depth):
+            world = World({
+                "graph": graph,
+                "robots": [{"id": "R1", "role": "Scout", "position": "R7", "energy": 10}],
+                "objectives": [],
+                "hostiles": [{
+                    "id": "H1", "position": "R0", "strategy": "minimax",
+                    "minimax_depth": depth, "detection_range": 10,
+                }],
+            })
+            world._hostile_moves()
+            return world.hostile_metrics["minimax_states"]
+
+        self.assertGreater(expanded_at_depth(4), expanded_at_depth(1))
+        with self.assertRaisesRegex(ValueError, "minimax_depth"):
+            World({
+                "graph": graph,
+                "robots": [{"id": "R1", "role": "Scout", "position": "R7", "energy": 10}],
+                "objectives": [],
+                "hostiles": [{
+                    "id": "H1", "position": "R0", "strategy": "minimax",
+                    "minimax_depth": 5,
+                }],
+            })
+
     def test_probabilistic_hostile_is_seeded_and_predicts_both_branches(self):
         scenario = {
             "seed": 451,

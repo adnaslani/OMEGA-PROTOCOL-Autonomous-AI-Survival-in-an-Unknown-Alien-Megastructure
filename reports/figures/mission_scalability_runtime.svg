@@ -5,25 +5,37 @@
 <line x1="140" y1="665.0" x2="1330" y2="665.0" stroke="#DCE4E8" stroke-width="1.5"/>
 <text x="122" y="672.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">0</text>
 <line x1="140" y1="567.0" x2="1330" y2="567.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">140</text>
+<text x="122" y="574.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">4,000</text>
 <line x1="140" y1="469.0" x2="1330" y2="469.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">280</text>
+<text x="122" y="476.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">8,000</text>
 <line x1="140" y1="371.0" x2="1330" y2="371.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">420</text>
+<text x="122" y="378.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">12,000</text>
 <line x1="140" y1="273.0" x2="1330" y2="273.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">560</text>
+<text x="122" y="280.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">16,000</text>
 <line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
-<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">700</text>
+<text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">20,000</text>
 <text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Runtime (ms)</text>
-<rect x="235.5" y="663.4" width="205.6" height="1.6" rx="7" fill="#137C8B"/>
-<text x="338.3" y="653.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">2.2</text>
-<text x="338.3" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 100 rooms / 99 links</text>
-<rect x="632.2" y="649.8" width="205.6" height="15.2" rx="7" fill="#137C8B"/>
-<text x="735.0" y="639.8" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">21.8</text>
-<text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 1k rooms / 999 links</text>
-<rect x="1028.9" y="310.1" width="205.6" height="354.9" rx="7" fill="#137C8B"/>
-<text x="1131.7" y="300.1" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">507</text>
-<text x="1131.7" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 10k rooms / 9,999 links</text>
+<rect x="180.9" y="665.0" width="88.1" height="0.0" rx="7" fill="#137C8B"/>
+<text x="225.0" y="655.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1.2</text>
+<text x="225.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 100 rooms / 99 links</text>
+<rect x="350.9" y="650.4" width="88.1" height="14.6" rx="7" fill="#137C8B"/>
+<text x="395.0" y="640.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">598</text>
+<text x="395.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">small target 100 rooms / 300 links</text>
+<rect x="520.9" y="664.6" width="88.1" height="0.4" rx="7" fill="#137C8B"/>
+<text x="565.0" y="654.6" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">15.4</text>
+<text x="565.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 1k rooms / 999 links</text>
+<rect x="690.9" y="663.2" width="88.1" height="1.8" rx="7" fill="#137C8B"/>
+<text x="735.0" y="653.2" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">73.3</text>
+<text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">medium target 1k rooms / 4k links</text>
+<rect x="860.9" y="656.3" width="88.1" height="8.7" rx="7" fill="#137C8B"/>
+<text x="905.0" y="646.3" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">353</text>
+<text x="905.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 10k rooms / 9,999 links</text>
+<rect x="1030.9" y="611.8" width="88.1" height="53.2" rx="7" fill="#137C8B"/>
+<text x="1075.0" y="601.8" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">2,173</text>
+<text x="1075.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">large target 10k rooms / 40k links</text>
+<rect x="1200.9" y="347.4" width="88.1" height="317.6" rx="7" fill="#137C8B"/>
+<text x="1245.0" y="337.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">12,965</text>
+<text x="1245.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 100k rooms / 500k links</text>
 <rect x="577.5" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
 <text x="610.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">One-turn mission</text>
 <text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Untraced runtime; separate memory replay. Each profile uses a different team/objective workload.</text>
