@@ -15,16 +15,25 @@
 <line x1="140" y1="175.0" x2="1330" y2="175.0" stroke="#DCE4E8" stroke-width="1.5"/>
 <text x="122" y="182.0" text-anchor="end" fill="#5E707D" font-size="17" font-family="Segoe UI, Arial, sans-serif">3,000</text>
 <text x="34" y="420.0" transform="rotate(-90 34 420.0)" text-anchor="middle" fill="#172B3A" font-size="19" font-family="Segoe UI, Arial, sans-serif">Runtime (ms)</text>
-<rect x="235.5" y="400.1" width="205.6" height="264.9" rx="7" fill="#137C8B"/>
-<text x="338.3" y="390.1" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,622</text>
-<text x="338.3" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">100 rooms / 99 links</text>
-<rect x="632.2" y="547.0" width="205.6" height="118.0" rx="7" fill="#137C8B"/>
-<text x="735.0" y="537.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">722</text>
-<text x="735.0" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">1,000 rooms / 999 links</text>
-<rect x="1028.9" y="364.1" width="205.6" height="300.9" rx="7" fill="#137C8B"/>
-<text x="1131.7" y="354.1" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,842</text>
-<text x="1131.7" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">10,000 rooms / 9,999 links</text>
+<rect x="187.8" y="664.7" width="102.8" height="0.3" rx="7" fill="#137C8B"/>
+<text x="239.2" y="654.7" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1.8</text>
+<text x="239.2" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 100 rooms / 99 links</text>
+<rect x="386.1" y="491.4" width="102.8" height="173.6" rx="7" fill="#137C8B"/>
+<text x="437.5" y="481.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">1,063</text>
+<text x="437.5" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">small target 100 rooms / 300 links</text>
+<rect x="584.4" y="661.4" width="102.8" height="3.6" rx="7" fill="#137C8B"/>
+<text x="635.8" y="651.4" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">22.3</text>
+<text x="635.8" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 1k rooms / 999 links</text>
+<rect x="782.8" y="638.2" width="102.8" height="26.8" rx="7" fill="#137C8B"/>
+<text x="834.2" y="628.2" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">164</text>
+<text x="834.2" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">medium target 1k rooms / 4k links</text>
+<rect x="981.1" y="573.0" width="102.8" height="92.0" rx="7" fill="#137C8B"/>
+<text x="1032.5" y="563.0" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">563</text>
+<text x="1032.5" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">scaled 10k rooms / 9,999 links</text>
+<rect x="1179.4" y="306.9" width="102.8" height="358.1" rx="7" fill="#137C8B"/>
+<text x="1230.8" y="296.9" text-anchor="middle" fill="#172B3A" font-size="16" font-weight="600" font-family="Segoe UI, Arial, sans-serif">2,192</text>
+<text x="1230.8" y="703" text-anchor="middle" fill="#172B3A" font-size="18" font-family="Segoe UI, Arial, sans-serif">large target 10k rooms / 40k links</text>
 <rect x="577.5" y="755" width="22" height="22" rx="4" fill="#137C8B"/>
 <text x="610.5" y="773" fill="#172B3A" font-size="17" font-family="Segoe UI, Arial, sans-serif">One-turn mission</text>
-<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Each map uses a different team/objective workload; timings are machine-dependent.</text>
+<text x="140" y="799" fill="#5E707D" font-size="14" font-family="Segoe UI, Arial, sans-serif">Untraced runtime; separate memory replay. Each profile uses a different team/objective workload.</text>
 </svg>

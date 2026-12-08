@@ -87,16 +87,23 @@ def build_scenario(
 
 
 def _run_turn(data: dict, *, measure_memory: bool = False) -> tuple[World, float, int]:
+    # Keep the performance timing free of tracemalloc overhead.
     world = World(data)
-    if measure_memory:
-        tracemalloc.start()
     started = time.perf_counter()
     world.step()
     elapsed_ms = (time.perf_counter() - started) * 1000
     peak_bytes = 0
     if measure_memory:
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
+        # Measure the same deterministic turn in a separate replay. Construct
+        # World before tracing so this remains peak step allocation, not the
+        # baseline graph/world footprint.
+        memory_world = World(data)
+        tracemalloc.start()
+        try:
+            memory_world.step()
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
     return world, elapsed_ms, peak_bytes
 
 
@@ -264,7 +271,8 @@ def measure_extreme_load(
         "edges": max_map_edges,
         "robots": scale_metrics["robots"],
         "objectives": scale_metrics["objectives"],
-        "mission_complete": 0,
+        # This row measures a single controller turn; completion is not tested.
+        "mission_complete": "",
         "turns": scale_metrics["turns"],
         "elapsed_ms": round(scale_ms, 3),
         "peak_memory_bytes": "",
@@ -341,7 +349,7 @@ def main() -> None:
             ("CSV file", format_path(output)),
             ("Measurement scope", "production World.step; one turn, not a complete mission"),
             ("Scale profiles", "scaled_tree rows are reduced workloads; *_target rows use exact project-brief dimensions"),
-            ("Maximum-map memory", "step allocation only; untraced maximum-map row excludes graph/world baseline memory"),
+            ("Timing and memory", "runtime is untraced; peak step allocation is measured in a separate replay and excludes graph/world baseline memory"),
         ])
     if args.complete_extreme:
         full = measure_complete_extreme()
@@ -383,6 +391,7 @@ def main() -> None:
              for row in (complete_result, scale_result)],
         )
         print(f"CSV file: {format_path(extreme_output)}")
+        print("Scope: the 100,000-room / 500,000-link row is one controller turn, not a completed mission.")
 
 
 if __name__ == "__main__":

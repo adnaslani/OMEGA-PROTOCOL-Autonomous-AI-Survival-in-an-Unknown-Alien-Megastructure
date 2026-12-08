@@ -290,8 +290,26 @@ def create_charts(output_dir: Path) -> list[Path]:
 
     scale = read_rows("mission_scalability.csv")
     scale.sort(key=lambda row: int(row["rooms"]))
+
+    def scale_label(row: dict[str, str]) -> str:
+        profile = {
+            "scaled_tree": "scaled",
+            "small_target": "small target",
+            "medium_target": "medium target",
+            "large_target": "large target",
+        }.get(row.get("scale_profile", ""), row.get("scale_profile", "scale"))
+
+        def short_count(value: str) -> str:
+            number = int(value)
+            return f"{number // 1_000}k" if number >= 1_000 and number % 1_000 == 0 else f"{number:,}"
+
+        return (
+            f"{profile} {short_count(row['rooms'])} rooms / "
+            f"{short_count(row['edges'])} links"
+        )
+
     scale_labels = [
-        f"{int(row['rooms']):,} rooms / {int(row['edges']):,} links"
+        scale_label(row)
         for row in scale
     ]
     created.append(output_dir / "mission_scalability_runtime.svg")
@@ -299,16 +317,18 @@ def create_charts(output_dir: Path) -> list[Path]:
         created[-1], "Integrated planning runtime", "One complete simulation turn on generated connected maps",
         scale_labels,
         [("One-turn mission", [float(row["elapsed_ms"]) for row in scale])],
-        "Runtime (ms)", note="Each map uses a different team/objective workload; timings are machine-dependent.",
+        "Runtime (ms)",
+        note="Untraced runtime; separate memory replay. Each profile uses a different team/objective workload.",
     )
 
     measured_memory = [row for row in scale if row.get("peak_memory_bytes")]
     created.append(output_dir / "mission_scalability_memory.svg")
     grouped_bar_chart(
         created[-1], "Integrated planning memory", "Peak traced memory during one full simulation turn",
-        [f"{int(row['rooms']):,} rooms / {int(row['edges']):,} links" for row in measured_memory],
+        [scale_label(row) for row in measured_memory],
         [("One-turn mission", [float(row["peak_memory_bytes"]) / (1024 * 1024) for row in measured_memory])],
-        "Peak memory (MiB)", note="World construction occurs before tracing; the 100,000-room / 500,000-link run skips tracing.",
+        "Peak memory (MiB)",
+        note="Separate traced World.step replay; graph/world baseline is excluded. Large target skips tracing.",
     )
     return created
 
