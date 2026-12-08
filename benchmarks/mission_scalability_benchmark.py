@@ -15,14 +15,46 @@ from src.console import format_path, print_facts, print_section, print_table, pr
 from src.omega import World
 
 
-def build_scenario(room_count: int, robot_count: int, objective_count: int) -> dict:
-    """Build a connected weighted chain with distributed robots and objectives."""
+def build_scenario(
+    room_count: int,
+    robot_count: int,
+    objective_count: int,
+    *,
+    edge_count: int | None = None,
+) -> dict:
+    """Build a connected map with an exact undirected-edge count."""
+    if room_count < 2:
+        raise ValueError("room_count must be at least 2")
+    minimum_edges = room_count - 1
+    maximum_edges = room_count * (room_count - 1) // 2
+    edge_count = minimum_edges if edge_count is None else edge_count
+    if (
+        not isinstance(edge_count, int)
+        or isinstance(edge_count, bool)
+        or not minimum_edges <= edge_count <= maximum_edges
+    ):
+        raise ValueError(
+            f"edge_count must be an integer between {minimum_edges} and {maximum_edges}"
+        )
     rooms = [f"R{index:06d}" for index in range(room_count)]
     graph = {room: [] for room in rooms}
     for index in range(room_count - 1):
         left, right = rooms[index], rooms[index + 1]
         graph[left].append({"target": right, "cost": 1, "energy": 1})
         graph[right].append({"target": left, "cost": 1, "energy": 1})
+    remaining_edges = edge_count - minimum_edges
+    # Add deterministic, non-duplicate chords by increasing room offset. This
+    # preserves the chain's connectivity while allowing reproducible dense maps.
+    for offset in range(2, room_count):
+        for index in range(room_count - offset):
+            if remaining_edges == 0:
+                break
+            left, right = rooms[index], rooms[index + offset]
+            graph[left].append({"target": right, "cost": 1, "energy": 1})
+            graph[right].append({"target": left, "cost": 1, "energy": 1})
+            remaining_edges -= 1
+        if remaining_edges == 0:
+            break
     robots = []
     for index in range(robot_count):
         position = rooms[min(room_count - 1, index * room_count // robot_count)]
@@ -55,24 +87,33 @@ def _run_turn(data: dict, *, measure_memory: bool = False) -> tuple[World, float
     return world, elapsed_ms, peak_bytes
 
 
-def measure(room_count: int, robot_count: int, objective_count: int) -> dict:
-    data = build_scenario(room_count, robot_count, objective_count)
-    world, elapsed_ms, _ = _run_turn(data)
-    memory_world, _, peak_bytes = _run_turn(data, measure_memory=True)
+def measure(
+    room_count: int,
+    robot_count: int,
+    objective_count: int,
+    *,
+    edge_count: int | None = None,
+    measure_memory: bool = True,
+) -> dict:
+    actual_edge_count = room_count - 1 if edge_count is None else edge_count
+    data = build_scenario(
+        room_count, robot_count, objective_count, edge_count=actual_edge_count
+    )
+    world, elapsed_ms, peak_bytes = _run_turn(data, measure_memory=measure_memory)
     return {
         "measurement_scope": "production_controller_single_turn",
         "rooms": room_count,
-        "edges": room_count - 1,
+        "edges": actual_edge_count,
         "robots": robot_count,
         "objectives": objective_count,
         "turns": world.turn,
         "elapsed_ms": round(elapsed_ms, 3),
-        "peak_memory_bytes": peak_bytes,
-        "search_calls": memory_world.search_metrics["calls"],
-        "expanded_nodes": memory_world.search_metrics["expanded_nodes"],
-        "candidate_pairs": memory_world.assignment_metrics["candidate_pairs"],
-        "possible_pairs": memory_world.assignment_metrics["possible_pairs"],
-        "candidate_pruning_pct": round(memory_world.assignment_metrics["candidate_pruning_pct"], 2),
+        "peak_memory_bytes": peak_bytes if measure_memory else "",
+        "search_calls": world.search_metrics["calls"],
+        "expanded_nodes": world.search_metrics["expanded_nodes"],
+        "candidate_pairs": world.assignment_metrics["candidate_pairs"],
+        "possible_pairs": world.assignment_metrics["possible_pairs"],
+        "candidate_pruning_pct": round(world.assignment_metrics["candidate_pruning_pct"], 2),
     }
 
 
@@ -118,10 +159,15 @@ def measure_complete_extreme(room_count: int = 100_000) -> dict:
     }
 
 
-def build_extreme_load_scenario(room_count: int = 1_000, *, moving_robots: bool = True) -> dict:
+def build_extreme_load_scenario(
+    room_count: int = 1_000,
+    *,
+    moving_robots: bool = True,
+    edge_count: int | None = None,
+) -> dict:
     """Create a complete 100-robot/2,000-objective mission workload."""
     room_count = max(room_count, 20)
-    data = build_scenario(room_count, 100, 2_000)
+    data = build_scenario(room_count, 100, 2_000, edge_count=edge_count)
     target_rooms = [
         f"R{index:06d}"
         for index in range(0, room_count, max(1, room_count // 20))
@@ -142,7 +188,11 @@ def build_extreme_load_scenario(room_count: int = 1_000, *, moving_robots: bool 
     return data
 
 
-def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
+def measure_extreme_load(
+    room_count: int = 1_000,
+    max_map_rooms: int = 100_000,
+    max_map_edges: int = 500_000,
+) -> tuple[dict, dict]:
     """Run a complete extreme team/objective mission and a 100k-room turn."""
     print("Running complete mission: 100 robots, 2,000 objectives...", flush=True)
     data = build_extreme_load_scenario(room_count)
@@ -158,6 +208,7 @@ def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
     complete_result = {
         "measurement_scope": "complete_mission_100_robots_2000_objectives",
         "rooms": room_count,
+        "edges": room_count - 1,
         "robots": len(world.robots),
         "objectives": len(world.objectives),
         "mission_complete": int(all(objective.complete for objective in world.objectives)),
@@ -168,11 +219,17 @@ def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
         "joint_reduction_pct": round(world.joint_state_metrics["search_space_reduction_pct"], 3),
     }
 
-    print("Running one production turn: 100,000 rooms, 100 robots, 2,000 objectives...", flush=True)
+    print(
+        f"Running one production turn: {max_map_rooms:,} rooms, {max_map_edges:,} links, "
+        "100 robots, 2,000 objectives...",
+        flush=True,
+    )
     # Keep the 100k case focused on graph size and assignment throughput. The
     # separate completed mission above exercises live joint planning on a
     # smaller map; combining both maxima makes the bounded search impractical.
-    scale_data = build_extreme_load_scenario(100_000, moving_robots=False)
+    scale_data = build_extreme_load_scenario(
+        max_map_rooms, moving_robots=False, edge_count=max_map_edges
+    )
     scale_world, scale_ms, _ = _run_turn(scale_data)
     scale_metrics = {
         "robots": len(scale_world.robots),
@@ -187,7 +244,8 @@ def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
     print("Untraced 100,000-room turn finished; skipping allocation tracing for this extreme workload.", flush=True)
     scale_result = {
         "measurement_scope": "production_controller_single_turn_100k_rooms_100_robots_2000_objectives",
-        "rooms": 100_000,
+        "rooms": max_map_rooms,
+        "edges": max_map_edges,
         "robots": scale_metrics["robots"],
         "objectives": scale_metrics["objectives"],
         "mission_complete": 0,
@@ -203,22 +261,38 @@ def measure_extreme_load(room_count: int = 1_000) -> tuple[dict, dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Measure one full mission decision turn on generated connected maps."
+        description="Measure production mission turns on generated connected maps."
     )
-    parser.add_argument("--include-extreme", action="store_true", help="also measure a 100,000-room map")
+    parser.add_argument("--include-extreme", action="store_true", help="also measure a 100,000-room, 500,000-link map with 10 robots and 50 objectives; skips memory tracing")
+    parser.add_argument("--maximum-only", action="store_true", help="run only the maximum-map one-turn workload (100,000 rooms, 500,000 links, 10 robots, 50 objectives)")
     parser.add_argument("--complete-extreme", action="store_true", help="also complete a small 100,000-room mission")
     parser.add_argument("--full-extreme", action="store_true", help="run a complete 100-robot/2,000-objective mission and a 100,000-room production turn at the same load")
     parser.add_argument("--extreme-rooms", type=int, default=1_000, help="map size for the complete high-load mission")
+    parser.add_argument("--maximum-rooms", type=int, default=100_000, help="room count for maximum-map one-turn measurements")
+    parser.add_argument("--maximum-edges", type=int, default=500_000, help="unique undirected links for maximum-map measurements")
     parser.add_argument("--extreme-output", type=Path, default=Path("benchmarks/results/mission_extreme.csv"))
     parser.add_argument("--output", type=Path, default=Path("benchmarks/results/mission_scalability.csv"))
     parser.add_argument("--complete-output", type=Path, default=Path("benchmarks/results/mission_scalability_full.csv"))
     args = parser.parse_args()
-    workloads = [] if args.full_extreme else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
-    if args.include_extreme and not args.full_extreme:
-        workloads.append((100_000, 10, 50))
+    if args.maximum_rooms < 2:
+        parser.error("--maximum-rooms must be at least 2")
+    minimum_maximum_edges = args.maximum_rooms - 1
+    maximum_possible_edges = args.maximum_rooms * (args.maximum_rooms - 1) // 2
+    if not minimum_maximum_edges <= args.maximum_edges <= maximum_possible_edges:
+        parser.error(
+            f"--maximum-edges must be between {minimum_maximum_edges} and "
+            f"{maximum_possible_edges} for this room count"
+        )
+    workloads = [] if args.full_extreme or args.maximum_only else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
     rows = []
     for rooms, robots, objectives in workloads:
         rows.append(measure(rooms, robots, objectives))
+    if (args.include_extreme or args.maximum_only) and not args.full_extreme:
+        rows.append(measure(
+            args.maximum_rooms, 10, 50,
+            edge_count=args.maximum_edges,
+            measure_memory=False,
+        ))
 
     if rows:
         output = args.output if args.output.is_absolute() else ROOT / args.output
@@ -233,15 +307,16 @@ def main() -> None:
         )
         print_section("Measured workloads")
         print_table(
-            ["Rooms", "Robots", "Objectives", "Time", "Peak memory", "Searches", "Expanded", "Candidate pruning"],
-            [(f"{r['rooms']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
-              f"{r['peak_memory_bytes']:,} bytes", r["search_calls"], f"{r['expanded_nodes']:,}",
+            ["Rooms", "Links", "Robots", "Objectives", "Time", "Peak step memory", "Searches", "Expanded", "Candidate pruning"],
+            [(f"{r['rooms']:,}", f"{r['edges']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
+              f"{r['peak_memory_bytes']:,} bytes" if r["peak_memory_bytes"] else "not measured", r["search_calls"], f"{r['expanded_nodes']:,}",
               f"{r['candidate_pruning_pct']:.1f}%") for r in rows],
         )
         print_section("Saved data")
         print_facts([
             ("CSV file", format_path(output)),
             ("Measurement scope", "production World.step; one turn, not a complete mission"),
+            ("Maximum-map memory", "step allocation only; untraced maximum-map row excludes graph/world baseline memory"),
         ])
     if args.complete_extreme:
         full = measure_complete_extreme()
@@ -263,7 +338,9 @@ def main() -> None:
     if args.full_extreme:
         if args.extreme_rooms < 20:
             parser.error("--extreme-rooms must be at least 20")
-        complete_result, scale_result = measure_extreme_load(args.extreme_rooms)
+        complete_result, scale_result = measure_extreme_load(
+            args.extreme_rooms, args.maximum_rooms, args.maximum_edges
+        )
         extreme_output = args.extreme_output if args.extreme_output.is_absolute() else ROOT / args.extreme_output
         extreme_output.parent.mkdir(parents=True, exist_ok=True)
         with extreme_output.open("w", newline="", encoding="utf-8") as handle:
@@ -273,8 +350,8 @@ def main() -> None:
             writer.writerows([complete_result, scale_result])
         print_section("Full extreme-load validation")
         print_table(
-            ["Scope", "Rooms", "Robots", "Objectives", "Complete", "Turns", "Runtime", "Peak memory"],
-            [(row["measurement_scope"], f"{row['rooms']:,}", row["robots"], row["objectives"],
+            ["Scope", "Rooms", "Links", "Robots", "Objectives", "Complete", "Turns", "Runtime", "Peak memory"],
+            [(row["measurement_scope"], f"{row['rooms']:,}", f"{row['edges']:,}", row["robots"], row["objectives"],
               "yes" if row["mission_complete"] else "one-turn measurement", row["turns"],
               f"{row['elapsed_ms']:.1f} ms",
               f"{row['peak_memory_bytes']:,} bytes" if row.get("peak_memory_bytes") else "not measured")

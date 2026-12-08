@@ -1,4 +1,5 @@
 measurement_scope,rooms,edges,robots,objectives,turns,elapsed_ms,peak_memory_bytes,search_calls,expanded_nodes,candidate_pairs,possible_pairs,candidate_pruning_pct
-production_controller_single_turn,100,99,3,10,1,49.679,7374030,6,323,30,30,0.0
-production_controller_single_turn,1000,999,5,25,1,63.79,18920283,10,8031,125,125,0.0
-production_controller_single_turn,10000,9999,10,50,1,273.278,20524033,20,200000,500,500,0.0
+production_controller_single_turn,100,99,3,10,1,1583.194,7893822,6,323,30,30,0.0
+production_controller_single_turn,1000,999,5,25,1,528.717,18924015,10,8031,125,125,0.0
+production_controller_single_turn,10000,9999,10,50,1,1597.165,20526593,20,200000,500,500,0.0
+production_controller_single_turn,100000,500000,10,50,1,13554.946,,20,2000000,500,500,0.0

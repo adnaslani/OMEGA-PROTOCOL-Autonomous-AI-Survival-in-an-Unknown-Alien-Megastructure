@@ -64,6 +64,7 @@ class Robot:
     equipment: list[str] = field(default_factory=list)
     equipment_abilities: list[str] = field(default_factory=list)
     max_health: float | None = None
+    destroyed: bool = False
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
@@ -74,6 +75,16 @@ class Robot:
     @property
     def capabilities(self) -> set[str]:
         return set(self.abilities) | set(self.equipment_abilities)
+
+    @property
+    def status(self) -> str:
+        if self.destroyed:
+            return "destroyed"
+        if self.health <= 0:
+            return "disabled"
+        if self.health < self.max_health:
+            return "damaged"
+        return "active"
 
 
 @dataclass
@@ -322,6 +333,10 @@ class World:
                 raise ValueError(f"robot {robot.id!r} energy must be finite and non-negative")
             if not math.isfinite(robot.health) or robot.health < 0:
                 raise ValueError(f"robot {robot.id!r} health must be finite and non-negative")
+            if not isinstance(robot.destroyed, bool):
+                raise ValueError(f"robot {robot.id!r} destroyed must be a boolean")
+            if robot.destroyed and robot.health != 0:
+                raise ValueError(f"destroyed robot {robot.id!r} must have zero health")
             if (
                 not math.isfinite(robot.max_health)
                 or robot.max_health <= 0
@@ -511,6 +526,7 @@ class World:
             "encounters": 0,
             "attacks": 0,
             "robot_losses": 0,
+            "robots_destroyed": 0,
         }
         self.search_metrics = {"expanded_nodes": 0, "frontier_pushes": 0, "calls": 0}
         self.joint_state_metrics = {
@@ -930,6 +946,25 @@ class World:
             if event_id in self._applied_event_ids or event["turn"] > self.turn:
                 continue
             event_type = event["type"]
+            if event_type == "destroy_robot":
+                robot_id = event.get("robot_id")
+                robot = next((item for item in self.robots if item.id == robot_id), None)
+                if robot is None:
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} refers to an unknown robot"
+                    )
+                if not robot.destroyed:
+                    robot.health = 0.0
+                    robot.destroyed = True
+                    self.hostile_metrics["robots_destroyed"] += 1
+                    messages.append(
+                        f"EVENT {event_id}: {robot.id} was destroyed and cannot be recovered"
+                    )
+                else:
+                    messages.append(f"EVENT {event_id}: {robot.id} is already destroyed")
+                self.event_metrics["applied"] += 1
+                self._applied_event_ids.add(event_id)
+                continue
             if event_type == "damage_robot":
                 robot_id = event.get("robot_id")
                 robot = next((item for item in self.robots if item.id == robot_id), None)
@@ -2551,7 +2586,7 @@ class World:
         for hostile in self.hostiles:
             distances, _ = self._true_search(hostile.position)
             for robot in self.robots:
-                if robot.health <= 0:
+                if robot.health <= 0 or robot.destroyed:
                     continue
                 distance = distances.get(robot.position)
                 if distance is not None and distance <= hostile.detection_range:
@@ -2562,7 +2597,7 @@ class World:
                     log.append(f"HOSTILE {hostile.id} hit {robot.id} (-{hostile.damage:g} health)")
                     if robot.health == 0:
                         self.hostile_metrics["robot_losses"] += 1
-                        log.append(f"{robot.id} was disabled")
+                        log.append(f"{robot.id} was disabled (recoverable by a repair unit)")
         self.planning_metrics["turns"] += 1
         return log
 
@@ -2573,7 +2608,8 @@ class World:
             f"objectives: {done}/{len(self.objectives)}\n"
             + "\n".join(
                 f"  {robot.id} ({robot.role}) @ {robot.position}, energy {robot.energy:g}, "
-                f"health {robot.health:g}, cargo [{', '.join(robot.cargo_items) or 'empty'}]"
+                f"state {robot.status}, health {robot.health:g}, "
+                f"cargo [{', '.join(robot.cargo_items) or 'empty'}]"
                 for robot in self.robots
             )
         )
@@ -2581,7 +2617,10 @@ class World:
     def _repair_damaged_robots(self, log: list[str]) -> None:
         """Allow an active repair-capable robot to restore one co-located unit."""
         repairers = sorted(
-            (robot for robot in self.robots if robot.health > 0 and "repair" in robot.capabilities),
+            (
+                robot for robot in self.robots
+                if robot.health > 0 and not robot.destroyed and "repair" in robot.capabilities
+            ),
             key=lambda robot: robot.id,
         )
         already_repaired: set[str] = set()
@@ -2591,6 +2630,7 @@ class World:
             targets = [
                 robot for robot in self.robots
                 if robot.id not in already_repaired
+                and not robot.destroyed
                 and robot.position == repairer.position
                 and robot.health < robot.max_health
             ]

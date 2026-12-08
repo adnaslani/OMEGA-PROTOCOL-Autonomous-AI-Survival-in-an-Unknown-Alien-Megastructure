@@ -677,6 +677,7 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         events = world.step()
 
         self.assertEqual(world.robots[0].health, 35)
+        self.assertEqual(world.robots[0].status, "damaged")
         self.assertEqual(world.hostile_metrics["attacks"], 1)
         self.assertTrue(any("hit R1" in event for event in events))
 
@@ -909,10 +910,49 @@ class AssignmentAndSimulationTests(unittest.TestCase):
 
         events = world.step()
 
+        self.assertEqual(world.robots[1].status, "damaged")
         self.assertEqual(world.robots[1].health, 25)
         self.assertEqual(world.robots[0].energy, 2)
         self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
         self.assertTrue(any("repaired scout" in event for event in events))
+
+    def test_destroyed_robot_is_permanent_and_cannot_be_repaired(self):
+        world = World({
+            "graph": {"A": []},
+            "robots": [
+                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 3,
+                 "abilities": ["repair"]},
+                {"id": "scout", "role": "Scout", "position": "A", "energy": 0},
+            ],
+            "objectives": [],
+            "events": [{
+                "id": "core_failure", "turn": 1, "type": "destroy_robot",
+                "robot_id": "scout",
+            }],
+        })
+
+        events = world.step()
+
+        scout = next(robot for robot in world.robots if robot.id == "scout")
+        self.assertEqual(scout.health, 0)
+        self.assertTrue(scout.destroyed)
+        self.assertEqual(scout.status, "destroyed")
+        self.assertEqual(world.recovery_metrics["robots_recovered"], 0)
+        self.assertEqual(world.hostile_metrics["robots_destroyed"], 1)
+        self.assertTrue(any("destroyed and cannot be recovered" in event for event in events))
+
+    def test_robot_status_distinguishes_full_health_and_disabled(self):
+        world = make_world(
+            {"A": []},
+            robots=[
+                {"id": "active", "role": "Scout", "position": "A", "energy": 1},
+                {"id": "disabled", "role": "Scout", "position": "A", "energy": 1, "health": 0},
+            ],
+            objectives=[],
+        )
+
+        self.assertEqual(world.robots[0].status, "active")
+        self.assertEqual(world.robots[1].status, "disabled")
 
     def test_damage_dynamic_event_triggers_local_robot_recovery(self):
         world = World({

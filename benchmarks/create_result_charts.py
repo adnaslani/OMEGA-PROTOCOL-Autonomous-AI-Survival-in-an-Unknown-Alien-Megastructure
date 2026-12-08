@@ -226,20 +226,25 @@ def create_charts(output_dir: Path) -> list[Path]:
 
     scale = read_rows("mission_scalability.csv")
     scale.sort(key=lambda row: int(row["rooms"]))
+    scale_labels = [
+        f"{int(row['rooms']):,} rooms / {int(row['edges']):,} links"
+        for row in scale
+    ]
     created.append(output_dir / "mission_scalability_runtime.svg")
     grouped_bar_chart(
         created[-1], "Integrated planning runtime", "One complete simulation turn on generated connected maps",
-        [f"{int(row['rooms']):,} rooms" for row in scale],
+        scale_labels,
         [("One-turn mission", [float(row["elapsed_ms"]) for row in scale])],
         "Runtime (ms)", note="Each map uses a different team/objective workload; timings are machine-dependent.",
     )
 
+    measured_memory = [row for row in scale if row.get("peak_memory_bytes")]
     created.append(output_dir / "mission_scalability_memory.svg")
     grouped_bar_chart(
         created[-1], "Integrated planning memory", "Peak traced memory during one full simulation turn",
-        [f"{int(row['rooms']):,} rooms" for row in scale],
-        [("One-turn mission", [float(row["peak_memory_bytes"]) / (1024 * 1024) for row in scale])],
-        "Peak memory (MiB)", note="World construction occurs before tracing; measurements cover the simulation turn.",
+        [f"{int(row['rooms']):,} rooms / {int(row['edges']):,} links" for row in measured_memory],
+        [("One-turn mission", [float(row["peak_memory_bytes"]) / (1024 * 1024) for row in measured_memory])],
+        "Peak memory (MiB)", note="World construction occurs before tracing; the 100,000-room / 500,000-link run skips tracing.",
     )
     return created
 

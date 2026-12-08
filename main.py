@@ -66,11 +66,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     print_section("Robot status")
     print_table(
-        ["Robot", "Room", "Energy", "Health", "Cargo"],
+        ["Robot", "Room", "State", "Energy", "Health", "Cargo"],
         [
             (
                 robot.id,
                 robot.position,
+                robot.status,
                 f"{robot.energy:g}",
                 f"{robot.health:g}",
                 ", ".join(robot.cargo_items) or "none",
@@ -108,7 +109,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Hostile movement learning", f"{world.hostile_metrics['learned_observations']} observations ({world.hostile_metrics['learned_approaches']} approaches; {world.hostile_metrics['learned_retreats']} retreats)"),
         ("Hostile encounters", str(world.hostile_metrics["encounters"])),
         ("Hostile attacks", str(world.hostile_metrics["attacks"])),
-        ("Robots disabled", str(world.hostile_metrics["robot_losses"])),
+        ("Disable events", str(world.hostile_metrics["robot_losses"])),
+        ("Destruction events", str(world.hostile_metrics["robots_destroyed"])),
         ("Repairs / robots recovered", f"{world.recovery_metrics['repairs']} / {world.recovery_metrics['robots_recovered']}"),
         ("Score: mission rewards", f"+{score['mission_rewards']:.2f}"),
         ("Score: exploration", f"+{score['exploration_rewards']:.2f}"),
