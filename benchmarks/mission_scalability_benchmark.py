@@ -70,7 +70,12 @@ def build_scenario(
             "id": f"OBJ{index + 1:04d}", "kind": "repair", "location": location,
             "reward": 10 + index % 7, "required_ability": "repair",
         })
-    return {"graph": graph, "robots": robots, "objectives": objectives}
+    return {
+        "graph": graph,
+        "robots": robots,
+        "objectives": objectives,
+        "extraction_points": [rooms[0]],
+    }
 
 
 def _run_turn(data: dict, *, measure_memory: bool = False) -> tuple[World, float, int]:
@@ -124,7 +129,7 @@ def _complete_extreme_run(data: dict, *, measure_memory: bool = False) -> tuple[
     started = time.perf_counter()
     for _ in range(10):
         world.step()
-        if all(objective.complete for objective in world.objectives):
+        if world.mission_finished:
             break
     elapsed_ms = (time.perf_counter() - started) * 1000
     peak_bytes = 0
@@ -144,7 +149,7 @@ def measure_complete_extreme(room_count: int = 100_000) -> dict:
     data["objectives"][0]["required_ability"] = "repair"
     world, elapsed_ms, _ = _complete_extreme_run(data)
     memory_world, _, peak_bytes = _complete_extreme_run(data, measure_memory=True)
-    complete = all(objective.complete for objective in world.objectives)
+    complete = world.mission_success
     return {
         "measurement_scope": "production_controller_small_complete_mission_on_large_map",
         "rooms": room_count,
@@ -172,6 +177,7 @@ def build_extreme_load_scenario(
         f"R{index:06d}"
         for index in range(0, room_count, max(1, room_count // 20))
     ][:20]
+    data["extraction_points"] = target_rooms
     for index, robot in enumerate(data["robots"]):
         # Keep most of the extreme workload colocated so the full mission
         # completes quickly, while four robots start one room away to exercise
@@ -202,7 +208,7 @@ def measure_extreme_load(
         world.step()
         if world.turn % 5 == 0:
             print(f"  Turn {world.turn}: {sum(item.complete for item in world.objectives):,}/2,000 objectives complete", flush=True)
-        if all(objective.complete for objective in world.objectives):
+        if world.mission_finished:
             break
     elapsed_ms = (time.perf_counter() - started) * 1000
     complete_result = {
@@ -211,7 +217,7 @@ def measure_extreme_load(
         "edges": room_count - 1,
         "robots": len(world.robots),
         "objectives": len(world.objectives),
-        "mission_complete": int(all(objective.complete for objective in world.objectives)),
+        "mission_complete": int(world.mission_success),
         "turns": world.turn,
         "elapsed_ms": round(elapsed_ms, 3),
         "expanded_nodes": world.search_metrics["expanded_nodes"],

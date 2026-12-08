@@ -65,6 +65,7 @@ class Robot:
     equipment_abilities: list[str] = field(default_factory=list)
     max_health: float | None = None
     destroyed: bool = False
+    extracted: bool = False
     sensor_range: int = 1
     movement_speed: int = 1
     reliability: float = 1.0
@@ -85,6 +86,8 @@ class Robot:
             return "destroyed"
         if self.health <= 0:
             return "disabled"
+        if self.extracted:
+            return "extracted"
         if self.health < self.max_health:
             return "damaged"
         return "active"
@@ -348,6 +351,12 @@ class World:
         }
         self.objective_diagnostics: dict[str, dict[str, str]] = {}
         self.extraction_points = list(data.get("extraction_points", []))
+        self.extraction_metrics = {
+            "required": bool(self.extraction_points),
+            "robots_extracted": 0,
+            "unreachable_robot_turns": 0,
+        }
+        self._reported_extraction_failures: set[str] = set()
         self.charging_stations = {
             station["room"]: float(station.get("rate", 4.0))
             for station in data.get("charging_stations", [])
@@ -930,7 +939,7 @@ class World:
                 if default_value <= 0:
                     continue
                 energy_after_pickup = energy_at_arrival
-            if self.charging_stations and energy_after_pickup < energy_to_charger.get(
+            if (self.charging_stations or self.extraction_points) and energy_after_pickup < energy_to_charger.get(
                 resource.room, math.inf
             ):
                 continue
@@ -1054,13 +1063,18 @@ class World:
             return []
         if robot.energy < self.scan_energy:
             return [f"{robot.id}: not enough energy to scan"]
-        if self.charging_stations:
+        if self.charging_stations or self.extraction_points:
             hostile_next_rooms = self._hostile_moves()[1]
             danger_rooms = {hostile.position for hostile in self.hostiles} | hostile_next_rooms
             energy_to_charger = self._energy_routes_to_chargers(danger_rooms)[0]
             return_reserve = energy_to_charger.get(robot.position, math.inf)
             if robot.energy - self.scan_energy < return_reserve:
-                return [f"{robot.id}: scan skipped to preserve return-to-charge energy"]
+                reason = (
+                    "return-to-charge energy"
+                    if self.charging_stations
+                    else "safe-return energy"
+                )
+                return [f"{robot.id}: scan skipped to preserve {reason}"]
 
         if not self._action_succeeds(robot, "scan"):
             return [f"{robot.id}: scan failed (reliability {robot.reliability:.0%})"]
@@ -1149,9 +1163,13 @@ class World:
             if route_energy + self.scan_energy > robot.energy:
                 continue
             return_energy = energy_to_charger.get(
-                room, math.inf if self.charging_stations else 0.0
+                room, math.inf if (self.charging_stations or self.extraction_points) else 0.0
             )
-            if route_energy + self.scan_energy + return_energy > robot.energy:
+            if (
+                route_energy + self.scan_energy > robot.energy
+                or ((self.charging_stations or self.extraction_points)
+                    and route_energy + self.scan_energy + return_energy > robot.energy)
+            ):
                 continue
             route_cost = tree.distances[room]
             value = unknown_count / max(1.0, route_cost + route_energy)
@@ -1483,7 +1501,12 @@ class World:
         next_hop: dict[str, str] = {}
         charger_for: dict[str, str] = {}
         frontier = []
-        for room in sorted(self.charging_stations):
+        return_rooms = (
+            set(self.charging_stations)
+            if self.charging_stations
+            else set(self.extraction_points) - self.blocked_extraction_points
+        )
+        for room in sorted(return_rooms):
             if room in blocked:
                 continue
             distances[room] = 0.0
@@ -1607,6 +1630,74 @@ class World:
         energy, route_cost, room = min(options)
         return room, energy, route_cost
 
+    def _robot_extraction_target(
+        self, robot: Robot, forbidden_rooms: set[str] | None = None
+    ) -> str | None:
+        """Choose a reachable, unblocked extraction using this robot's map."""
+        options = []
+        for room in self.extraction_points:
+            if room in self.blocked_extraction_points:
+                continue
+            route = self.find_path(
+                robot.position,
+                room,
+                forbidden_nodes=forbidden_rooms,
+                robot_id=robot.id,
+            )
+            if not route.path:
+                continue
+            energy = sum(
+                self.edge(source, target).energy
+                for source, target in zip(route.path, route.path[1:])
+            )
+            options.append((energy, route.total_cost, room))
+        return min(options)[2] if options else None
+
+    def _mark_extracted_robots(self, log: list[str]) -> None:
+        available = set(self.extraction_points) - self.blocked_extraction_points
+        for robot in self.robots:
+            if (
+                robot.health > 0
+                and not robot.destroyed
+                and not robot.extracted
+                and robot.position in available
+            ):
+                robot.extracted = True
+                self.extraction_metrics["robots_extracted"] += 1
+                log.append(f"EXTRACTION {robot.id}: evacuated at {robot.position}")
+
+    @property
+    def mission_objectives_resolved(self) -> bool:
+        return all(
+            objective.complete
+            or self.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
+            for objective in self.objectives
+        )
+
+    @property
+    def mission_finished(self) -> bool:
+        if not self.mission_objectives_resolved:
+            return False
+        if not self.extraction_points:
+            return True
+        return all(
+            robot.extracted
+            for robot in self.robots
+            if robot.health > 0 and not robot.destroyed
+        )
+
+    @property
+    def mission_success(self) -> bool:
+        if not all(objective.complete for objective in self.objectives):
+            return False
+        if not self.extraction_points:
+            return True
+        survivors = [
+            robot for robot in self.robots
+            if robot.health > 0 and not robot.destroyed
+        ]
+        return bool(survivors) and all(robot.extracted for robot in survivors)
+
     def _probabilistic_hostile_roll(self, hostile: Hostile) -> float:
         """Return a stable per-hostile, per-turn sample for reproducible missions."""
         payload = f"{self.random_seed}:{self.turn}:{hostile.id}".encode("utf-8")
@@ -1632,7 +1723,7 @@ class World:
             learned_before = hostile.observed_approaches + hostile.observed_retreats
             for robot in self.robots:
                 previous_room = previous_robot_rooms.get(robot.id)
-                if robot.health <= 0 or previous_room is None or previous_room == robot.position:
+                if robot.health <= 0 or robot.destroyed or robot.extracted or previous_room is None or previous_room == robot.position:
                     continue
                 old_distance = distances.get(previous_room)
                 new_distance = distances.get(robot.position)
@@ -1686,7 +1777,7 @@ class World:
             distances, predecessors = self._true_search(hostile.position)
             targets = []
             for robot in self.robots:
-                if robot.health <= 0:
+                if robot.health <= 0 or robot.destroyed or robot.extracted:
                     continue
                 distance = distances.get(robot.position)
                 if distance is not None and distance <= hostile.detection_range:
@@ -2043,24 +2134,25 @@ class World:
                     rejection_reasons[objective.id].append("no currently known safe route")
                     continue
                 return_energy = _energy_to_charger.get(
-                    return_room, math.inf if self.charging_stations else 0.0
+                    return_room,
+                    math.inf if (self.charging_stations or self.extraction_points) else 0.0,
                 )
-                if self.charging_stations and not math.isfinite(return_energy):
+                if (self.charging_stations or self.extraction_points) and not math.isfinite(return_energy):
                     rejection_reasons[objective.id].append(
-                        f"{robot.id} has no known return route to a charging station"
+                        f"{robot.id} has no known return route to a charging station or extraction point"
                     )
                     continue
                 mission_energy = approach_energy + delivery_energy
                 required_energy = mission_energy + return_energy
                 if required_energy > robot.energy:
-                    if self.charging_stations and required_energy > robot.max_energy:
+                    if (self.charging_stations or self.extraction_points) and required_energy > robot.max_energy:
                         rejection_reasons[objective.id].append(
                             f"round trip needs {required_energy:g} energy; "
                             f"{robot.id} capacity is {robot.max_energy:g}"
                         )
-                    elif self.charging_stations:
+                    elif self.charging_stations or self.extraction_points:
                         rejection_reasons[objective.id].append(
-                            f"{robot.id} needs {required_energy:g} energy for the round trip; "
+                            f"{robot.id} needs {required_energy:g} energy for the objective and safe return; "
                             f"current charge is {robot.energy:g}"
                         )
                     else:
@@ -2206,7 +2298,7 @@ class World:
                 if reasons and all("no currently known safe route" in item for item in reasons):
                     permanent = True
                     reason = "no route exists in the fully known map"
-                elif not self.charging_stations and reasons and all(
+                elif not self.charging_stations and not self.extraction_points and reasons and all(
                     "current charge is" in item for item in reasons
                 ):
                     permanent = True
@@ -2268,6 +2360,11 @@ class World:
 
     def _consider_irreversible_actions(self, log: list[str]) -> None:
         started = perf_counter_ns()
+        if self.extraction_points and self.mission_objectives_resolved:
+            self.planning_metrics["irreversible_evaluation_ms"] += (
+                perf_counter_ns() - started
+            ) / 1_000_000
+            return
         pending_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for action in self.irreversible_actions:
             group = action["choice_group"]
@@ -2371,11 +2468,15 @@ class World:
         """Apply events, explore reachable frontiers, and plan safe robot moves."""
         self.turn += 1
         log = self._apply_dynamic_events()
+        if self.extraction_points and self.mission_objectives_resolved:
+            self._mark_extracted_robots(log)
         for robot in sorted(self.robots, key=lambda item: item.id):
+            if robot.extracted:
+                continue
             self._collect_resources_at_room(robot, log)
         offline_robots = [
             robot for robot in self.robots
-            if robot.health > 0 and not self.communication_connected[robot.id]
+            if robot.health > 0 and not robot.extracted and not self.communication_connected[robot.id]
         ]
         self.communication_metrics["offline_robot_turns"] += len(offline_robots)
         self._repair_damaged_robots(log)
@@ -2393,6 +2494,9 @@ class World:
             _hostile_rooms=hostile_rooms,
             _energy_to_charger=energy_to_charger,
         )
+        extraction_phase = bool(self.extraction_points) and self.mission_objectives_resolved
+        if extraction_phase:
+            self._mark_extracted_robots(log)
         for robot_id in tuple(self._reconnected_robot_ids):
             if not self.communication_connected[robot_id]:
                 continue
@@ -2414,7 +2518,7 @@ class World:
         for robot in offline_robots:
             cached_id = self._cached_objective_ids[robot.id]
             objective = objective_by_id.get(cached_id)
-            if objective is not None and not objective.complete:
+            if not extraction_phase and objective is not None and not objective.complete:
                 assignments[robot.id] = objective
                 self.communication_metrics["local_task_turns"] += 1
                 self.objective_diagnostics[objective.id] = {
@@ -2437,7 +2541,7 @@ class World:
         reserved_resources: set[str] = set()
 
         for robot in self.robots:
-            if robot.health <= 0:
+            if robot.health <= 0 or robot.destroyed or robot.extracted:
                 continue
             robot_energy_to_charger = energy_to_charger
             robot_energy_next_hop = energy_next_hop
@@ -2452,45 +2556,80 @@ class World:
                     hostile_rooms,
                     known_edges=self.robot_known_edges[robot.id],
                 )
-            objective = assignments.get(robot.id)
-            decision_action = None
-            if self._pending_irreversible_action is not None:
-                action_id, decision_robot_id = self._pending_irreversible_action
-                if robot.id == decision_robot_id:
-                    decision_action = next(
-                        (action for action in self.irreversible_actions
-                         if action["id"] == action_id),
-                        None,
-                    )
-            if decision_action is not None and robot.position != decision_action["room"]:
+            if extraction_phase:
                 objective = None
-                target_room = decision_action["room"]
-            else:
-                target_room = self._objective_target(objective) if objective else None
-            if objective and robot.position == target_room:
-                if self._is_transport_artifact(objective):
-                    if objective.collected:
-                        self._deliver_artifact(objective, robot, log)
-                    else:
-                        self._collect_artifact(objective, robot, log, hostile_rooms)
+                decision_action = None
+                task_kind = "extraction"
+                priority_reward = 1.0
+                available_extractions = set(self.extraction_points) - self.blocked_extraction_points
+                if robot.position in available_extractions:
+                    robot.extracted = True
+                    self.extraction_metrics["robots_extracted"] += 1
+                    log.append(f"EXTRACTION {robot.id}: evacuated at {robot.position}")
                     continue
-                objective.complete = True
-                self.mission_rewards += objective.reward
-                log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
-                objective = None
-                if "scan" in robot.capabilities:
-                    log.extend(self.scan(robot.id))
-
-            if decision_action is not None and robot.position != decision_action["room"]:
-                target_room = decision_action["room"]
+                if robot.position in self.charging_stations and robot.energy < robot.max_energy:
+                    charged = min(
+                        self.charging_stations[robot.position],
+                        robot.max_energy - robot.energy,
+                    )
+                    robot.energy += charged
+                    self.energy_recharged += charged
+                    self.recharge_metrics["turns"] += 1
+                    self.recharge_metrics["energy"] += charged
+                    log.append(
+                        f"{robot.id}: recharged {charged:g} energy before extraction "
+                        f"({robot.energy:g}/{robot.max_energy:g})"
+                    )
+                    continue
+                target_room = self._robot_extraction_target(robot, robot_hostile_rooms)
+                if target_room is None:
+                    self.extraction_metrics["unreachable_robot_turns"] += 1
+                    if robot.id not in self._reported_extraction_failures:
+                        log.append(
+                            f"EXTRACTION {robot.id}: no known safe route to an open extraction point"
+                        )
+                        self._reported_extraction_failures.add(robot.id)
+                    continue
             else:
-                target_room = self._objective_target(objective) if objective else None
-            task_kind = "mission"
-            priority_reward = objective.reward if objective else 0.0
-            if decision_action is not None and robot.position != decision_action["room"]:
-                task_kind = "irreversible_decision"
-                priority_reward = max(1.0, float(decision_action.get("reward", 0.0)))
-            if objective is None and decision_action is None:
+                objective = assignments.get(robot.id)
+                decision_action = None
+                if self._pending_irreversible_action is not None:
+                    action_id, decision_robot_id = self._pending_irreversible_action
+                    if robot.id == decision_robot_id:
+                        decision_action = next(
+                            (action for action in self.irreversible_actions
+                             if action["id"] == action_id),
+                            None,
+                        )
+                if decision_action is not None and robot.position != decision_action["room"]:
+                    objective = None
+                    target_room = decision_action["room"]
+                else:
+                    target_room = self._objective_target(objective) if objective else None
+                if objective and robot.position == target_room:
+                    if self._is_transport_artifact(objective):
+                        if objective.collected:
+                            self._deliver_artifact(objective, robot, log)
+                        else:
+                            self._collect_artifact(objective, robot, log, hostile_rooms)
+                        continue
+                    objective.complete = True
+                    self.mission_rewards += objective.reward
+                    log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
+                    objective = None
+                    if "scan" in robot.capabilities:
+                        log.extend(self.scan(robot.id))
+
+                if decision_action is not None and robot.position != decision_action["room"]:
+                    target_room = decision_action["room"]
+                else:
+                    target_room = self._objective_target(objective) if objective else None
+                task_kind = "mission"
+                priority_reward = objective.reward if objective else 0.0
+                if decision_action is not None and robot.position != decision_action["room"]:
+                    task_kind = "irreversible_decision"
+                    priority_reward = max(1.0, float(decision_action.get("reward", 0.0)))
+            if not extraction_phase and objective is None and decision_action is None:
                 if robot.position in self.charging_stations and robot.energy < robot.max_energy:
                     charged = min(
                         self.charging_stations[robot.position],
@@ -2566,6 +2705,30 @@ class World:
                 self.edge(source, target).energy
                 for source, target in zip(baseline, baseline[1:])
             )
+            if extraction_phase and baseline_energy > robot.energy:
+                charger_hop = robot_energy_next_hop.get(robot.position)
+                charger_energy = robot_energy_to_charger.get(robot.position, math.inf)
+                if charger_hop is None or charger_hop == robot.position or charger_energy > robot.energy:
+                    self.extraction_metrics["unreachable_robot_turns"] += 1
+                    if robot.id not in self._reported_extraction_failures:
+                        log.append(
+                            f"EXTRACTION {robot.id}: insufficient energy to reach extraction or a charger"
+                        )
+                        self._reported_extraction_failures.add(robot.id)
+                    continue
+                target_room = charger_hop
+                task_kind = "extraction_recharge"
+                baseline = self.find_path(
+                    robot.position, target_room,
+                    forbidden_nodes=robot_hostile_rooms,
+                    robot_id=robot.id,
+                ).path
+                if not baseline or len(baseline) < 2:
+                    continue
+                baseline_energy = sum(
+                    self.edge(source, target).energy
+                    for source, target in zip(baseline, baseline[1:])
+                )
             priority = priority_reward / max(baseline_energy, 1.0)
             candidates.append(
                 (-priority, robot.id, robot, objective, target_room, baseline, task_kind)
@@ -2578,7 +2741,7 @@ class World:
         joint_first_moves: dict[str, str] = {}
         joint_eligible_candidates = [
             candidate for candidate in candidates
-            if candidate[6] != "resource_recovery"
+            if candidate[6] not in {"resource_recovery", "extraction", "extraction_recharge"}
             and candidate[2].movement_speed == 1
             and self.communication_connected[candidate[2].id]
         ]
@@ -2691,14 +2854,18 @@ class World:
                 self.coordination_metrics["cbs_conflicts_detected"] += cbs_result.conflicts_detected
                 valid_energy_plan = cbs_result.status == "solved"
                 if valid_energy_plan:
-                    for _, _, robot, _, target, _, _ in connected_candidates:
+                    for _, _, robot, _, target, _, task_kind in connected_candidates:
                         full_path = cbs_result.paths[robot.id][:cbs_result.arrivals[robot.id] + 1]
                         path_energy = self._path_energy(full_path)
                         if path_energy is None:
                             valid_energy_plan = False
                             break
-                        return_reserve = energy_to_charger.get(
-                            target, math.inf if self.charging_stations else 0.0
+                        return_reserve = (
+                            0.0 if task_kind == "extraction" else
+                            energy_to_charger.get(
+                                target,
+                                math.inf if (self.charging_stations or self.extraction_points) else 0.0,
+                            )
                         )
                         if path_energy + return_reserve > robot.energy:
                             valid_energy_plan = False
@@ -2712,7 +2879,10 @@ class World:
                     self.coordination_metrics["cbs_solved"] += 1
                 else:
                     self.coordination_metrics["cbs_fallbacks"] += 1
-        occupancy = Counter(robot.position for robot in self.robots if robot.health > 0)
+        occupancy = Counter(
+            robot.position for robot in self.robots
+            if robot.health > 0 and not robot.destroyed and not robot.extracted
+        )
         reserved_destinations: set[str] = set()
         reserved_edges: set[tuple[str, str]] = set()
         active_routes = [
@@ -2735,7 +2905,7 @@ class World:
         # robot's planned route. This prevents completed objectives from
         # permanently blocking narrow passages.
         for robot in sorted(self.robots, key=lambda item: item.id):
-            if robot.health <= 0:
+            if robot.health <= 0 or robot.destroyed or robot.extracted:
                 continue
             if not self.communication_connected[robot.id]:
                 continue
@@ -2754,7 +2924,7 @@ class World:
                     continue
                 if edge_key in reserved_edges or robot.energy < edge.energy:
                     continue
-                if self.charging_stations and (
+                if (self.charging_stations or self.extraction_points) and task_kind != "extraction" and (
                     robot.energy - edge.energy
                     < energy_to_charger.get(edge.target, math.inf)
                 ):
@@ -2809,7 +2979,8 @@ class World:
                 and tuple(sorted((robot.position, cbs_path[1]))) not in reserved_edges
                 and not any(
                     cbs_path[1] == other.position and other.id != robot.id
-                    for other in self.robots if other.health > 0
+                    for other in self.robots
+                    if other.health > 0 and not other.destroyed and not other.extracted
                 )
             )
             if is_offline:
@@ -2915,7 +3086,7 @@ class World:
                 if robot.energy < edge.energy:
                     log.append(f"{robot.id}: stopped; insufficient energy for {source}-{destination}")
                     break
-                if self.charging_stations and (
+                if (self.charging_stations or self.extraction_points) and task_kind != "extraction" and (
                     robot.energy - edge.energy
                     < movement_energy_to_charger.get(destination, math.inf)
                     + action_energy_reserve
@@ -2968,6 +3139,8 @@ class World:
                 if not any(event.startswith(f"{robot.id}:") for event in log[-2:]):
                     log.append(f"{robot.id}: unable to make a safe move this turn")
 
+        if extraction_phase:
+            self._mark_extracted_robots(log)
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
         self._observe_hostile_learning(robot_rooms_before_move, hostile_rooms_before_move, log)
         if any(
@@ -3003,7 +3176,7 @@ class World:
         for hostile in self.hostiles:
             distances, _ = self._true_search(hostile.position)
             for robot in self.robots:
-                if robot.health <= 0 or robot.destroyed:
+                if robot.health <= 0 or robot.destroyed or robot.extracted:
                     continue
                 distance = distances.get(robot.position)
                 if distance is not None and distance <= hostile.detection_range:
@@ -3036,7 +3209,8 @@ class World:
         repairers = sorted(
             (
                 robot for robot in self.robots
-                if robot.health > 0 and not robot.destroyed and "repair" in robot.capabilities
+            if robot.health > 0 and not robot.destroyed and not robot.extracted
+            and "repair" in robot.capabilities
             ),
             key=lambda robot: robot.id,
         )
@@ -3048,6 +3222,7 @@ class World:
                 robot for robot in self.robots
                 if robot.id not in already_repaired
                 and not robot.destroyed
+                and not robot.extracted
                 and robot.position == repairer.position
                 and robot.health < robot.max_health
             ]

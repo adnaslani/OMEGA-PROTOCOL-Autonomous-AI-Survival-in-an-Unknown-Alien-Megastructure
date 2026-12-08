@@ -43,11 +43,7 @@ def simulate(data: dict, profile: str, max_turns: int, *, measure_memory: bool =
     started = time.perf_counter()
     for _ in range(max_turns):
         world.step()
-        if all(
-            objective.complete
-            or world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
-            for objective in world.objectives
-        ):
+        if world.mission_finished:
             break
     elapsed_ms = (time.perf_counter() - started) * 1000
     peak_memory = 0
@@ -58,9 +54,11 @@ def simulate(data: dict, profile: str, max_turns: int, *, measure_memory: bool =
     total = len(world.objectives)
     completed = sum(objective.complete for objective in world.objectives)
     return {
-        "mission_success": int(total > 0 and completed == total),
+        "mission_success": int(world.mission_success),
         "objectives_completed": completed,
         "objectives_total": total,
+        "extracted_robots": sum(robot.extracted for robot in world.robots),
+        "surviving_robots": sum(robot.health > 0 and not robot.destroyed for robot in world.robots),
         "objective_completion_rate": completed / total if total else 1.0,
         "score": round(world.score, 4),
         "turns": world.turn,

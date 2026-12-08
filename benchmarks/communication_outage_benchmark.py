@@ -24,13 +24,15 @@ def run_case(template: dict, outage_turns: int, max_turns: int) -> dict:
     world = World(scenario)
     for _ in range(max_turns):
         world.step()
-        if all(objective.complete for objective in world.objectives):
+        if world.mission_finished:
             break
     completed = sum(objective.complete for objective in world.objectives)
     return {
         "measurement_scope": "production_controller_command_link_outage",
         "outage_turns": outage_turns,
-        "mission_complete": int(completed == len(world.objectives)),
+        "mission_complete": int(world.mission_success),
+        "extracted_robots": sum(robot.extracted for robot in world.robots),
+        "surviving_robots": sum(robot.health > 0 and not robot.destroyed for robot in world.robots),
         "objectives_completed": completed,
         "objective_count": len(world.objectives),
         "mission_turns": world.turn,

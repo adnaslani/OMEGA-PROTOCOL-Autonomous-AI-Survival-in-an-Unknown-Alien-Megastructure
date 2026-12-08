@@ -16,7 +16,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="data/scenario.json",
         help="scenario JSON file (default: data/scenario.json)",
     )
-    scenario_path = Path(parser.parse_args(argv).scenario)
+    parser.add_argument(
+        "--max-turns", type=int, default=30,
+        help="maximum simulation turns (default: 30)",
+    )
+    args = parser.parse_args(argv)
+    if args.max_turns < 1:
+        parser.error("--max-turns must be positive")
+    scenario_path = Path(args.scenario)
     if not scenario_path.is_absolute():
         scenario_path = Path(__file__).parent / scenario_path
 
@@ -40,24 +47,25 @@ def main(argv: Sequence[str] | None = None) -> None:
             for robot in world.robots
         ],
     )
-    for _ in range(12):
+    for _ in range(args.max_turns):
         events = world.step()
         if events:
             print_section(f"Turn {world.turn}")
             for event in events:
                 print(f"  - {event}")
-        if all(
-            objective.complete
-            or world.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
-            for objective in world.objectives
-        ):
+        if world.mission_finished:
             break
 
     completed = sum(objective.complete for objective in world.objectives)
     print_section("Mission result")
     print_facts([
-        ("Outcome", "Complete" if completed == len(world.objectives) else "Incomplete"),
+        ("Outcome", "Complete" if world.mission_success else "Incomplete"),
         ("Objectives", f"{completed} of {len(world.objectives)} completed"),
+        ("Robots extracted", (
+            f"{sum(robot.extracted for robot in world.robots)} of "
+            f"{sum(robot.health > 0 and not robot.destroyed for robot in world.robots)} survivors"
+            if world.extraction_points else "not required (scenario has no extraction point)"
+        )),
         ("Final score", f"{world.score:g} points"),
         ("Mission time", f"{world.turn} turns"),
         ("Map explored", f"{len(world.discovered)} of {len(world.graph)} rooms ({len(world.discovered) / len(world.graph):.0%})"),
@@ -97,6 +105,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Energy used", f"{world.energy_consumed:g}"),
         ("Energy recharged", f"{world.energy_recharged:g}"),
         ("Mission resources", f"{world.resource_metrics['discovered']} discovered; {world.resource_metrics['energy_pickups']} energy caches collected (+{world.resource_metrics['energy_gained']:g} energy); {world.resource_metrics['equipment_recovered']} equipment items recovered; {world.resource_metrics['equipment_reallocations']} loadout changes"),
+        ("Extraction", (
+            f"{world.extraction_metrics['robots_extracted']} robots evacuated; "
+            f"{world.extraction_metrics['unreachable_robot_turns']} blocked extraction robot-turns"
+            if world.extraction_metrics["required"] else "not required by this scenario"
+        )),
         ("Scans", f"{world.exploration_metrics['scans']} ({world.exploration_metrics['rooms_revealed']} new rooms found)"),
         ("Dynamic changes", f"{world.event_metrics['applied']} applied; {world.event_metrics['routes_invalidated']} routes updated; {world.event_metrics['robots_damaged']} robots damaged; {world.event_metrics['corridors_collapsed']} corridors collapsed; {world.event_metrics['hazards_added']} hazards; {world.event_metrics['reactors_shutdown']} reactors shut down; {world.event_metrics['extraction_points_blocked']} extraction points blocked"),
         ("Communications", f"{world.communication_metrics['outage_events']} outages; {world.communication_metrics['offline_robot_turns']} robot-turns offline; {world.communication_metrics['local_route_plans']} local routes; {world.communication_metrics['local_safety_waits']} local safety waits; {world.communication_metrics['reconnections']} reconnects; {world.communication_metrics['assignment_reconciliations']} assignments reconciled"),
