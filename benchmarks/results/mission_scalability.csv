@@ -1,7 +1,4 @@
 measurement_scope,scale_profile,rooms,edges,robots,objectives,turns,elapsed_ms,peak_memory_bytes,search_calls,expanded_nodes,candidate_pairs,possible_pairs,candidate_pruning_pct
-production_controller_single_turn,scaled_tree,100,99,3,10,1,1.766,79153,6,600,30,30,0.0
-production_controller_single_turn,scaled_tree,1000,999,5,25,1,22.317,1176177,10,10000,125,125,0.0
-production_controller_single_turn,scaled_tree,10000,9999,10,50,1,563.142,21511409,20,200000,500,500,0.0
-production_controller_single_turn,small_target,100,300,3,10,1,1063.014,37424574,6,323,30,30,0.0
-production_controller_single_turn,medium_target,1000,4000,8,50,1,164.05,5258382,17,15040,400,400,0.0
-production_controller_single_turn,large_target,10000,40000,25,250,1,2192.283,,50,500000,6250,6250,0.0
+production_controller_single_turn,scaled_tree,100,99,3,10,1,2.235,79153,6,600,30,30,0.0
+production_controller_single_turn,scaled_tree,1000,999,5,25,1,21.762,1176177,10,10000,125,125,0.0
+production_controller_single_turn,scaled_tree,10000,9999,10,50,1,507.053,21511409,20,200000,500,500,0.0

@@ -184,12 +184,14 @@ def measure_complete_extreme(room_count: int = 100_000) -> dict:
 def build_extreme_load_scenario(
     room_count: int = 1_000,
     *,
+    robot_count: int = 100,
+    objective_count: int = 2_000,
     moving_robots: bool = True,
     edge_count: int | None = None,
 ) -> dict:
-    """Create a complete 100-robot/2,000-objective mission workload."""
+    """Create a clustered complete-mission workload at the requested scale."""
     room_count = max(room_count, 20)
-    data = build_scenario(room_count, 100, 2_000, edge_count=edge_count)
+    data = build_scenario(room_count, robot_count, objective_count, edge_count=edge_count)
     target_rooms = [
         f"R{index:06d}"
         for index in range(0, room_count, max(1, room_count // 20))
@@ -209,6 +211,43 @@ def build_extreme_load_scenario(
     for index, objective in enumerate(data["objectives"]):
         objective["location"] = target_rooms[index % len(target_rooms)]
     return data
+
+
+def measure_complete_large_target() -> dict:
+    """Run the project's large target dimensions through mission completion."""
+    room_count, edge_count, robot_count, objective_count = 10_000, 40_000, 25, 250
+    print(
+        "Running completed large-target mission: 10,000 rooms, 40,000 links, "
+        "25 robots, 250 objectives...",
+        flush=True,
+    )
+    data = build_extreme_load_scenario(
+        room_count, robot_count=robot_count, objective_count=objective_count,
+        moving_robots=False, edge_count=edge_count,
+    )
+    world = World(data)
+    started = time.perf_counter()
+    for _ in range(100):
+        world.step()
+        if world.turn % 5 == 0:
+            done = sum(item.complete for item in world.objectives)
+            print(f"  Turn {world.turn}: {done:,}/{objective_count:,} objectives complete", flush=True)
+        if world.mission_finished:
+            break
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    return {
+        "measurement_scope": "complete_mission_large_target_profile",
+        "rooms": room_count,
+        "edges": edge_count,
+        "robots": len(world.robots),
+        "objectives": len(world.objectives),
+        "mission_complete": int(world.mission_success),
+        "turns": world.turn,
+        "elapsed_ms": round(elapsed_ms, 3),
+        "expanded_nodes": world.search_metrics["expanded_nodes"],
+        "joint_states": world.joint_state_metrics["expanded_states"],
+        "joint_reduction_pct": round(world.joint_state_metrics["search_space_reduction_pct"], 3),
+    }
 
 
 def measure_extreme_load(
@@ -292,10 +331,12 @@ def main() -> None:
     parser.add_argument("--maximum-only", action="store_true", help="run only the maximum-map one-turn workload (100,000 rooms, 500,000 links, 10 robots, 50 objectives)")
     parser.add_argument("--complete-extreme", action="store_true", help="also complete a small 100,000-room mission")
     parser.add_argument("--full-extreme", action="store_true", help="run a complete 100-robot/2,000-objective mission and a 100,000-room production turn at the same load")
+    parser.add_argument("--complete-large-target", action="store_true", help="run a complete 10,000-room, 40,000-link, 25-robot, 250-objective mission")
     parser.add_argument("--extreme-rooms", type=int, default=1_000, help="map size for the complete high-load mission")
     parser.add_argument("--maximum-rooms", type=int, default=100_000, help="room count for maximum-map one-turn measurements")
     parser.add_argument("--maximum-edges", type=int, default=500_000, help="unique undirected links for maximum-map measurements")
     parser.add_argument("--extreme-output", type=Path, default=Path("benchmarks/results/mission_extreme.csv"))
+    parser.add_argument("--large-mission-output", type=Path, default=Path("benchmarks/results/mission_large_target.csv"))
     parser.add_argument("--output", type=Path, default=Path("benchmarks/results/mission_scalability.csv"))
     parser.add_argument("--complete-output", type=Path, default=Path("benchmarks/results/mission_scalability_full.csv"))
     args = parser.parse_args()
@@ -308,11 +349,11 @@ def main() -> None:
             f"--maximum-edges must be between {minimum_maximum_edges} and "
             f"{maximum_possible_edges} for this room count"
         )
-    workloads = [] if args.full_extreme or args.maximum_only else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
+    workloads = [] if args.full_extreme or args.maximum_only or args.complete_large_target else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
     rows = []
     for rooms, robots, objectives in workloads:
         rows.append(measure(rooms, robots, objectives, scale_profile="scaled_tree"))
-    if args.target_scales and not args.full_extreme and not args.maximum_only:
+    if args.target_scales and not args.full_extreme and not args.maximum_only and not args.complete_large_target:
         for profile, rooms, links, robots, objectives in PROJECT_TARGET_SCALES:
             rows.append(measure(
                 rooms, robots, objectives, edge_count=links,
@@ -392,6 +433,23 @@ def main() -> None:
         )
         print(f"CSV file: {format_path(extreme_output)}")
         print("Scope: the 100,000-room / 500,000-link row is one controller turn, not a completed mission.")
+    if args.complete_large_target:
+        result = measure_complete_large_target()
+        output = args.large_mission_output if args.large_mission_output.is_absolute() else ROOT / args.large_mission_output
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=result.keys())
+            writer.writeheader()
+            writer.writerow(result)
+        print_section("Completed large-target mission")
+        print_table(
+            ["Outcome", "Rooms", "Links", "Robots", "Objectives", "Turns", "Runtime", "Joint states"],
+            [("complete" if result["mission_complete"] else "incomplete", f"{result['rooms']:,}",
+              f"{result['edges']:,}", result["robots"], result["objectives"], result["turns"],
+              f"{result['elapsed_ms']:.1f} ms", f"{result['joint_states']:,}")],
+        )
+        print(f"CSV file: {format_path(output)}")
+        print("Scope: complete clustered-route mission at the exact large target dimensions.")
 
 
 if __name__ == "__main__":

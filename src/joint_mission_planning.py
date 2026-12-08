@@ -238,7 +238,11 @@ def search_joint_mission(
                         options.sort(key=lambda pair: (goal_distances.get(pair[0], 10_000), pair[0]))
                     else:
                         options = [(room, 0.0, 0.0)]
-                    options = options[:5]
+                    # Bound the joint branching factor as team size grows.
+                    # Small teams retain richer movement choices; larger teams
+                    # keep a compact, goal-directed action set.
+                    per_robot_limit = 5 if len(active) <= 3 else 3 if len(active) <= 6 else 2
+                    options = options[:per_robot_limit]
                 options_by_robot.append(options)
 
             combinations = product(*options_by_robot)

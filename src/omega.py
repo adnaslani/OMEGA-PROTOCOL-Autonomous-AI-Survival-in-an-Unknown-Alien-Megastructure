@@ -10,7 +10,6 @@ import heapq
 import json
 import math
 from pathlib import Path
-import random
 from time import perf_counter_ns
 from typing import Any, Sequence
 
@@ -20,7 +19,9 @@ from src.decision_planning import (
     IrreversibleActionEvaluation,
     plan_irreversible_sequence,
 )
-from src.adversarial_planning import minimax_hostile_response
+from src.hostile_behavior import HostilePlanningMixin
+from src.mission_recovery import MissionRecoveryMixin
+from src.mission_reporting import MissionReportingMixin
 from src.joint_mission_planning import search_joint_mission
 from src.multi_agent import conflict_based_search
 from src.navigation import (
@@ -110,6 +111,7 @@ class Hostile:
     learning_rate: float = 0.5
     observed_approaches: int = 0
     observed_retreats: int = 0
+    minimax_depth: int = 3
 
 
 @dataclass
@@ -172,7 +174,7 @@ class _RobotMapView:
         return self._cache[room]
 
 
-class World:
+class World(HostilePlanningMixin, MissionRecoveryMixin, MissionReportingMixin):
     def __init__(
         self,
         data: dict[str, Any],
@@ -436,6 +438,8 @@ class World:
                 raise ValueError(
                     f"hostile {hostile.id!r} strategy must be 'pursuit', 'minimax', or 'probabilistic'"
                 )
+            if type(hostile.minimax_depth) is not int or not 1 <= hostile.minimax_depth <= 4:
+                raise ValueError(f"hostile {hostile.id!r} minimax_depth must be between 1 and 4")
             if (
                 not math.isfinite(hostile.pursuit_probability)
                 or not 0 <= hostile.pursuit_probability <= 1
@@ -1679,307 +1683,16 @@ class World:
             options.append((energy, route.total_cost, room))
         return min(options)[2] if options else None
 
-    def _rescue_target(
-        self,
-        repairer: Robot,
-        forbidden_rooms: set[str] | None = None,
-        reserved_wreck_ids: set[str] | None = None,
-    ) -> Robot | None:
-        """Choose a reachable destroyed teammate the repairer can still rescue."""
-        if (
-            repairer.health <= 0 or repairer.destroyed or repairer.extracted
-            or "repair" not in repairer.capabilities
-            or repairer.energy < self.rescue_energy
-        ):
-            return None
-        reserved_wreck_ids = reserved_wreck_ids or set()
-        options = []
-        for wreck in self.robots:
-            if (
-                wreck.id == repairer.id or not wreck.destroyed
-                or wreck.permanently_lost or wreck.extracted
-                or wreck.id in reserved_wreck_ids
-            ):
-                continue
-            route = self.find_path(
-                repairer.position, wreck.position,
-                forbidden_nodes=forbidden_rooms, robot_id=repairer.id,
-            )
-            if not route.path:
-                continue
-            route_energy = sum(
-                self.edge(source, target).energy
-                for source, target in zip(route.path, route.path[1:])
-            )
-            if route_energy + self.rescue_energy > repairer.energy:
-                continue
-            options.append((route.total_cost, route_energy, wreck.id, wreck))
-        return min(options, key=lambda item: item[:3])[3] if options else None
 
-    def _mark_extracted_robots(self, log: list[str]) -> None:
-        available = set(self.extraction_points) - self.blocked_extraction_points
-        for robot in self.robots:
-            # A reachable wreck keeps a capable repairer on the mission until
-            # it has been rescued or the remaining team must leave it behind.
-            if self._rescue_target(robot) is not None:
-                continue
-            if (
-                robot.health > 0
-                and not robot.destroyed
-                and not robot.extracted
-                and robot.position in available
-            ):
-                robot.extracted = True
-                self.extraction_metrics["robots_extracted"] += 1
-                log.append(f"EXTRACTION {robot.id}: evacuated at {robot.position}")
 
-    def _finalize_unrescued_wrecks(self, log: list[str]) -> None:
-        """Count salvageable wrecks as permanent losses once the team departs."""
-        if not self.mission_objectives_resolved:
-            return
-        if any(
-            self._rescue_target(robot) is not None
-            for robot in self.robots
-            if robot.health > 0 and not robot.destroyed and not robot.extracted
-        ):
-            return
-        survivors = [
-            robot for robot in self.robots
-            if robot.health > 0 and not robot.destroyed
-        ]
-        if self.extraction_points and any(not robot.extracted for robot in survivors):
-            return
-        for robot in self.robots:
-            if robot.destroyed and not robot.permanently_lost:
-                robot.permanently_lost = True
-                self.recovery_metrics["robots_permanently_lost"] += 1
-                log.append(
-                    f"RECOVERY {robot.id}: team departed without its wreck; robot is permanently lost"
-                )
 
-    @property
-    def mission_objectives_resolved(self) -> bool:
-        return all(
-            objective.complete
-            or self.objective_diagnostics.get(objective.id, {}).get("status") == "impossible"
-            for objective in self.objectives
-        )
 
-    @property
-    def mission_finished(self) -> bool:
-        if not self.mission_objectives_resolved:
-            return False
-        if any(robot.destroyed and not robot.permanently_lost for robot in self.robots):
-            return False
-        if not self.extraction_points:
-            return True
-        return all(
-            robot.extracted
-            for robot in self.robots
-            if robot.health > 0 and not robot.destroyed
-        )
 
-    @property
-    def mission_success(self) -> bool:
-        if not all(objective.complete for objective in self.objectives):
-            return False
-        if any(robot.destroyed and not robot.permanently_lost for robot in self.robots):
-            return False
-        if not self.extraction_points:
-            return True
-        survivors = [
-            robot for robot in self.robots
-            if robot.health > 0 and not robot.destroyed
-        ]
-        return bool(survivors) and all(robot.extracted for robot in survivors)
 
-    def _probabilistic_hostile_roll(self, hostile: Hostile) -> float:
-        """Return a stable per-hostile, per-turn sample for reproducible missions."""
-        payload = f"{self.random_seed}:{self.turn}:{hostile.id}".encode("utf-8")
-        stable_seed = int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
-        return random.Random(stable_seed).random()
 
-    @staticmethod
-    def _learned_pursuit_probability(hostile: Hostile) -> float:
-        observations = hostile.observed_approaches + hostile.observed_retreats
-        approach_rate = (1 + hostile.observed_approaches) / (2 + observations)
-        adjustment = hostile.learning_rate * (2 * approach_rate - 1)
-        return min(1.0, max(0.0, hostile.pursuit_probability + adjustment))
 
-    def _observe_hostile_learning(
-        self,
-        previous_robot_rooms: dict[str, str],
-        previous_hostile_rooms: dict[str, str],
-        log: list[str],
-    ) -> None:
-        for hostile in self.hostiles:
-            origin = previous_hostile_rooms.get(hostile.id, hostile.position)
-            distances, _ = self._true_search(origin)
-            learned_before = hostile.observed_approaches + hostile.observed_retreats
-            for robot in self.robots:
-                previous_room = previous_robot_rooms.get(robot.id)
-                if robot.health <= 0 or robot.destroyed or robot.extracted or previous_room is None or previous_room == robot.position:
-                    continue
-                old_distance = distances.get(previous_room)
-                new_distance = distances.get(robot.position)
-                if old_distance is None or new_distance is None or old_distance == new_distance:
-                    continue
-                if min(old_distance, new_distance) > hostile.detection_range:
-                    continue
-                if new_distance < old_distance:
-                    hostile.observed_approaches += 1
-                    self.hostile_metrics["learned_approaches"] += 1
-                else:
-                    hostile.observed_retreats += 1
-                    self.hostile_metrics["learned_retreats"] += 1
-                self.hostile_metrics["learned_observations"] += 1
-            learned_after = hostile.observed_approaches + hostile.observed_retreats
-            if learned_after > learned_before:
-                approach_rate = (1 + hostile.observed_approaches) / (2 + learned_after)
-                probability = self._learned_pursuit_probability(hostile)
-                log.append(
-                    f"HOSTILE {hostile.id} learned from {learned_after} robot movement(s): "
-                    f"approach rate {approach_rate:.0%}, pursuit chance {probability:.0%}"
-                )
 
-    def _patrol_step(
-        self,
-        hostile: Hostile,
-        position: str,
-        predecessors: dict[str, str | None],
-    ) -> tuple[str, int, str | None]:
-        if not hostile.patrol:
-            return position, hostile.patrol_index, None
-        patrol_index = hostile.patrol_index
-        if position == hostile.patrol[patrol_index % len(hostile.patrol)]:
-            patrol_index = (patrol_index + 1) % len(hostile.patrol)
-        waypoint = hostile.patrol[patrol_index % len(hostile.patrol)]
-        route = self._reconstruct_true_path(waypoint, predecessors)
-        return (route[1] if route and len(route) > 1 else position), patrol_index, waypoint
 
-    def _hostile_moves(
-        self,
-    ) -> tuple[dict[str, str], set[str], set[str], dict[str, int], set[str], dict[str, str]]:
-        started = perf_counter_ns()
-        moves: dict[str, str] = {}
-        pursuing_ids: set[str] = set()
-        next_patrol_indices: dict[str, int] = {}
-        second_step_rooms: set[str] = set()
-        intent_targets: dict[str, str] = {}
-        possible_next_moves: dict[str, set[str]] = {}
-        probabilistic_choices: dict[str, str] = {}
-        for hostile in self.hostiles:
-            distances, predecessors = self._true_search(hostile.position)
-            targets = []
-            for robot in self.robots:
-                if robot.health <= 0 or robot.destroyed or robot.extracted:
-                    continue
-                distance = distances.get(robot.position)
-                if distance is not None and distance <= hostile.detection_range:
-                    targets.append((distance, robot.id, robot.position))
-            target_room = min(targets)[2] if targets else None
-            if target_room is not None:
-                if hostile.strategy == "minimax":
-                    intent_targets[hostile.id] = target_room
-                    selected, _responses, states = minimax_hostile_response(
-                        self.graph, hostile.position, target_room, depth=2,
-                        attack_range=hostile.attack_range,
-                    )
-                    moves[hostile.id] = selected
-                    possible_next_moves[hostile.id] = {selected}
-                    self.hostile_metrics["minimax_states"] += states
-                    pursuing_ids.add(hostile.id)
-                elif hostile.strategy == "probabilistic":
-                    pursuit_probability = self._learned_pursuit_probability(hostile)
-                    pursuit_route = self._reconstruct_true_path(target_room, predecessors)
-                    pursuit_move = (
-                        pursuit_route[1]
-                        if pursuit_route and len(pursuit_route) > 1
-                        else hostile.position
-                    )
-                    patrol_move, patrol_index, waypoint = self._patrol_step(
-                        hostile, hostile.position, predecessors
-                    )
-                    possible_next_moves[hostile.id] = {pursuit_move, patrol_move}
-                    if self._probabilistic_hostile_roll(hostile) < pursuit_probability:
-                        moves[hostile.id] = pursuit_move
-                        intent_targets[hostile.id] = target_room
-                        pursuing_ids.add(hostile.id)
-                        probabilistic_choices[hostile.id] = "pursuit"
-                    else:
-                        moves[hostile.id] = patrol_move
-                        if waypoint is not None:
-                            intent_targets[hostile.id] = waypoint
-                            next_patrol_indices[hostile.id] = patrol_index
-                        probabilistic_choices[hostile.id] = "patrol"
-                else:
-                    intent_targets[hostile.id] = target_room
-                    route = self._reconstruct_true_path(target_room, predecessors)
-                    if route and len(route) > 1:
-                        moves[hostile.id] = route[1]
-                        pursuing_ids.add(hostile.id)
-                    else:
-                        moves[hostile.id] = hostile.position
-                    possible_next_moves[hostile.id] = {moves[hostile.id]}
-            elif hostile.patrol:
-                next_move, patrol_index, waypoint = self._patrol_step(
-                    hostile, hostile.position, predecessors
-                )
-                moves[hostile.id] = next_move
-                possible_next_moves[hostile.id] = {next_move}
-                if waypoint is not None:
-                    intent_targets[hostile.id] = waypoint
-                    next_patrol_indices[hostile.id] = patrol_index
-            else:
-                moves[hostile.id] = hostile.position
-                possible_next_moves[hostile.id] = {hostile.position}
-        # Plan routes against the hostile's two-turn reachability envelope. The
-        # probabilistic strategy protects against either first-step behavior.
-        for hostile in self.hostiles:
-            next_position = moves[hostile.id]
-            if hostile.id in probabilistic_choices:
-                for possible_position in possible_next_moves[hostile.id]:
-                    second_step_rooms.add(possible_position)
-                    second_step_rooms.update(
-                        edge.target for edge in self.graph.get(possible_position, [])
-                        if edge.open
-                    )
-                continue
-            if next_position == hostile.position:
-                continue
-            second_rooms = {
-                edge.target for edge in self.graph.get(next_position, [])
-                if edge.open
-            }
-            target = intent_targets.get(hostile.id)
-            if target is not None:
-                if hostile.strategy == "minimax":
-                    projected, _, states = minimax_hostile_response(
-                        self.graph, next_position, target, depth=1,
-                        attack_range=hostile.attack_range,
-                    )
-                    second_rooms = {projected}
-                    self.hostile_metrics["minimax_states"] += states
-                else:
-                    _, predecessors = self._true_search(next_position)
-                    route = self._reconstruct_true_path(target, predecessors)
-                    if route and len(route) > 1:
-                        second_rooms = {route[1]}
-            second_step_rooms.update(second_rooms)
-        self.planning_metrics["hostile_prediction_ms"] += (
-            perf_counter_ns() - started
-        ) / 1_000_000
-        possible_rooms = {
-            room for destinations in possible_next_moves.values() for room in destinations
-        }
-        return (
-            moves,
-            possible_rooms | second_step_rooms,
-            pursuing_ids,
-            next_patrol_indices,
-            second_step_rooms,
-            probabilistic_choices,
-        )
 
     def find_path(
         self,
@@ -2860,7 +2573,7 @@ class World:
             and candidate[2].movement_speed == 1
             and self.communication_connected[candidate[2].id]
         ]
-        joint_candidates = joint_eligible_candidates[:4]
+        joint_candidates = joint_eligible_candidates[:8]
         self.joint_state_metrics["robot_limit_fallbacks"] += max(
             0, len(joint_eligible_candidates) - len(joint_candidates)
         )
@@ -3322,114 +3035,9 @@ class World:
             )
         )
 
-    def _repair_damaged_robots(self, log: list[str]) -> None:
-        """Repair a co-located unit or recover a salvageable destroyed robot."""
-        repairers = sorted(
-            (
-                robot for robot in self.robots
-            if robot.health > 0 and not robot.destroyed and not robot.extracted
-            and "repair" in robot.capabilities
-            ),
-            key=lambda robot: robot.id,
-        )
-        already_repaired: set[str] = set()
-        for repairer in repairers:
-            targets = [
-                robot for robot in self.robots
-                if robot.id not in already_repaired
-                and not robot.permanently_lost
-                and not robot.extracted
-                and robot.position == repairer.position
-                and (robot.destroyed or robot.health < robot.max_health)
-                and (
-                    self.rescue_energy <= repairer.energy
-                    if robot.destroyed else self.repair_energy <= repairer.energy
-                )
-            ]
-            if not targets:
-                continue
-            target = min(targets, key=lambda robot: (robot.health / robot.max_health, robot.id))
-            was_destroyed = target.destroyed
-            repair_cost = self.rescue_energy if was_destroyed else self.repair_energy
-            if repairer.energy < repair_cost:
-                continue
-            was_disabled = target.health <= 0
-            restored = min(self.repair_amount, target.max_health - target.health)
-            target.health += restored
-            if was_destroyed:
-                target.destroyed = False
-            repairer.energy -= repair_cost
-            self.energy_consumed += repair_cost
-            already_repaired.add(target.id)
-            self.recovery_metrics["repairs"] += 1
-            self.recovery_metrics["health_restored"] += restored
-            if was_disabled:
-                self.recovery_metrics["robots_recovered"] += 1
-            if was_destroyed:
-                self.recovery_metrics["wrecks_recovered"] += 1
-            log.append(
-                f"{repairer.id}: {'rescued and repaired wreck' if was_destroyed else 'repaired'} "
-                f"{target.id} (+{restored:g} health, -{repair_cost:g} energy)"
-            )
 
-    @property
-    def score_breakdown(self) -> dict[str, float]:
-        """Return the explicit project score components for the current mission state."""
-        alive = sum(robot.health > 0 for robot in self.robots)
-        total = len(self.robots)
-        completed = sum(objective.complete for objective in self.objectives)
-        failed = len(self.objectives) - completed
-        search_states = (
-            self.search_metrics["expanded_nodes"]
-            + self.hostile_metrics["minimax_states"]
-            + self.irreversible_metrics["search_states"]
-        )
-        weights = self.scoring_weights
-        return {
-            "mission_rewards": self.mission_rewards,
-            "exploration_rewards": max(
-                0, len(self.discovered - self._initial_discovered)
-            ) * weights["exploration_per_room"],
-            "survival_rewards": (
-                weights["survival_per_robot"] * alive / total if total else 0.0
-            ),
-            "energy_penalties": self.energy_consumed * weights["energy_per_unit"],
-            "robot_loss_penalties": sum(
-                robot.health <= 0 for robot in self.robots
-            ) * weights["robot_loss"],
-            "mission_failure_penalties": failed * weights["mission_failure"],
-            "computational_cost_penalties": (
-                search_states / 1000 * weights["search_state_per_1000"]
-            ),
-        }
 
-    @property
-    def score(self) -> float:
-        breakdown = self.score_breakdown
-        return (
-            self.scoring_weights["mission_reward_multiplier"] * breakdown["mission_rewards"]
-            + breakdown["exploration_rewards"]
-            + breakdown["survival_rewards"]
-            - breakdown["energy_penalties"]
-            - breakdown["robot_loss_penalties"]
-            - breakdown["mission_failure_penalties"]
-            - breakdown["computational_cost_penalties"]
-        )
 
-    @property
-    def average_replanning_time_ms(self) -> float:
-        planning_phases = (
-            "assignment_ms",
-            "navigation_ms",
-            "exploration_ms",
-            "hostile_prediction_ms",
-            "energy_route_ms",
-            "irreversible_evaluation_ms",
-            "joint_state_ms",
-        )
-        total_ms = sum(self.planning_metrics[phase] for phase in planning_phases)
-        turns = self.planning_metrics["turns"]
-        return total_ms / turns if turns else 0.0
 
 
 def load_world(filename: str | Path) -> World:
