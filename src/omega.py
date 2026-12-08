@@ -69,6 +69,7 @@ class Robot:
     sensor_range: int = 1
     movement_speed: int = 1
     reliability: float = 1.0
+    permanently_lost: bool = False
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
@@ -82,6 +83,8 @@ class Robot:
 
     @property
     def status(self) -> str:
+        if self.permanently_lost:
+            return "lost"
         if self.destroyed:
             return "destroyed"
         if self.health <= 0:
@@ -385,6 +388,12 @@ class World:
                 raise ValueError(f"robot {robot.id!r} destroyed must be a boolean")
             if robot.destroyed and robot.health != 0:
                 raise ValueError(f"destroyed robot {robot.id!r} must have zero health")
+            if not isinstance(robot.permanently_lost, bool):
+                raise ValueError(f"robot {robot.id!r} permanently_lost must be a boolean")
+            if robot.permanently_lost and (not robot.destroyed or robot.health != 0):
+                raise ValueError(
+                    f"permanently lost robot {robot.id!r} must be destroyed with zero health"
+                )
             if (
                 not isinstance(robot.sensor_range, int)
                 or isinstance(robot.sensor_range, bool)
@@ -545,11 +554,18 @@ class World:
             raise ValueError("scoring weights must contain valid non-negative values for every scoring category")
         self.repair_energy = float(data.get("repair_energy", 1.0))
         self.repair_amount = float(data.get("repair_amount", 25.0))
+        self.rescue_energy = float(data.get("rescue_energy", 3.0))
         if not math.isfinite(self.repair_energy) or self.repair_energy < 0:
             raise ValueError("repair_energy must be finite and non-negative")
         if not math.isfinite(self.repair_amount) or self.repair_amount <= 0:
             raise ValueError("repair_amount must be finite and positive")
-        self.recovery_metrics = {"repairs": 0, "robots_recovered": 0, "health_restored": 0.0}
+        if not math.isfinite(self.rescue_energy) or self.rescue_energy <= 0:
+            raise ValueError("rescue_energy must be finite and positive")
+        self.recovery_metrics = {
+            "repairs": 0, "robots_recovered": 0, "wrecks_recovered": 0,
+            "robots_permanently_lost": sum(robot.permanently_lost for robot in self.robots),
+            "health_restored": 0.0,
+        }
         self.scan_energy = float(data.get("scan_energy", 1.0))
         if not math.isfinite(self.scan_energy) or self.scan_energy < 0:
             raise ValueError("scan_energy must be finite and non-negative")
@@ -1207,19 +1223,29 @@ class World:
             if event_type == "destroy_robot":
                 robot_id = event.get("robot_id")
                 robot = next((item for item in self.robots if item.id == robot_id), None)
+                permanent = event.get("permanent", False)
                 if robot is None:
                     raise ValueError(
                         f"Dynamic event {event_id!r} refers to an unknown robot"
+                    )
+                if not isinstance(permanent, bool):
+                    raise ValueError(
+                        f"Dynamic event {event_id!r} permanent must be a boolean"
                     )
                 if not robot.destroyed:
                     robot.health = 0.0
                     robot.destroyed = True
                     self.hostile_metrics["robots_destroyed"] += 1
+                if permanent and not robot.permanently_lost:
+                    robot.permanently_lost = True
+                    self.recovery_metrics["robots_permanently_lost"] += 1
+                    messages.append(f"EVENT {event_id}: {robot.id} is permanently lost and cannot be rescued")
+                elif robot.permanently_lost:
+                    messages.append(f"EVENT {event_id}: {robot.id} is already permanently lost")
+                elif robot.destroyed:
                     messages.append(
-                        f"EVENT {event_id}: {robot.id} was destroyed and cannot be recovered"
+                        f"EVENT {event_id}: {robot.id} was destroyed; its wreck may be rescued"
                     )
-                else:
-                    messages.append(f"EVENT {event_id}: {robot.id} is already destroyed")
                 self.event_metrics["applied"] += 1
                 self._applied_event_ids.add(event_id)
                 continue
@@ -1653,9 +1679,50 @@ class World:
             options.append((energy, route.total_cost, room))
         return min(options)[2] if options else None
 
+    def _rescue_target(
+        self,
+        repairer: Robot,
+        forbidden_rooms: set[str] | None = None,
+        reserved_wreck_ids: set[str] | None = None,
+    ) -> Robot | None:
+        """Choose a reachable destroyed teammate the repairer can still rescue."""
+        if (
+            repairer.health <= 0 or repairer.destroyed or repairer.extracted
+            or "repair" not in repairer.capabilities
+            or repairer.energy < self.rescue_energy
+        ):
+            return None
+        reserved_wreck_ids = reserved_wreck_ids or set()
+        options = []
+        for wreck in self.robots:
+            if (
+                wreck.id == repairer.id or not wreck.destroyed
+                or wreck.permanently_lost or wreck.extracted
+                or wreck.id in reserved_wreck_ids
+            ):
+                continue
+            route = self.find_path(
+                repairer.position, wreck.position,
+                forbidden_nodes=forbidden_rooms, robot_id=repairer.id,
+            )
+            if not route.path:
+                continue
+            route_energy = sum(
+                self.edge(source, target).energy
+                for source, target in zip(route.path, route.path[1:])
+            )
+            if route_energy + self.rescue_energy > repairer.energy:
+                continue
+            options.append((route.total_cost, route_energy, wreck.id, wreck))
+        return min(options, key=lambda item: item[:3])[3] if options else None
+
     def _mark_extracted_robots(self, log: list[str]) -> None:
         available = set(self.extraction_points) - self.blocked_extraction_points
         for robot in self.robots:
+            # A reachable wreck keeps a capable repairer on the mission until
+            # it has been rescued or the remaining team must leave it behind.
+            if self._rescue_target(robot) is not None:
+                continue
             if (
                 robot.health > 0
                 and not robot.destroyed
@@ -1665,6 +1732,30 @@ class World:
                 robot.extracted = True
                 self.extraction_metrics["robots_extracted"] += 1
                 log.append(f"EXTRACTION {robot.id}: evacuated at {robot.position}")
+
+    def _finalize_unrescued_wrecks(self, log: list[str]) -> None:
+        """Count salvageable wrecks as permanent losses once the team departs."""
+        if not self.mission_objectives_resolved:
+            return
+        if any(
+            self._rescue_target(robot) is not None
+            for robot in self.robots
+            if robot.health > 0 and not robot.destroyed and not robot.extracted
+        ):
+            return
+        survivors = [
+            robot for robot in self.robots
+            if robot.health > 0 and not robot.destroyed
+        ]
+        if self.extraction_points and any(not robot.extracted for robot in survivors):
+            return
+        for robot in self.robots:
+            if robot.destroyed and not robot.permanently_lost:
+                robot.permanently_lost = True
+                self.recovery_metrics["robots_permanently_lost"] += 1
+                log.append(
+                    f"RECOVERY {robot.id}: team departed without its wreck; robot is permanently lost"
+                )
 
     @property
     def mission_objectives_resolved(self) -> bool:
@@ -1678,6 +1769,8 @@ class World:
     def mission_finished(self) -> bool:
         if not self.mission_objectives_resolved:
             return False
+        if any(robot.destroyed and not robot.permanently_lost for robot in self.robots):
+            return False
         if not self.extraction_points:
             return True
         return all(
@@ -1689,6 +1782,8 @@ class World:
     @property
     def mission_success(self) -> bool:
         if not all(objective.complete for objective in self.objectives):
+            return False
+        if any(robot.destroyed and not robot.permanently_lost for robot in self.robots):
             return False
         if not self.extraction_points:
             return True
@@ -2539,6 +2634,7 @@ class World:
         self._reported_objective_diagnostics = dict(self.objective_diagnostics)
         candidates = []
         reserved_resources: set[str] = set()
+        reserved_wreck_ids: set[str] = set()
 
         for robot in self.robots:
             if robot.health <= 0 or robot.destroyed or robot.extracted:
@@ -2547,6 +2643,11 @@ class World:
             robot_energy_next_hop = energy_next_hop
             is_offline = not self.communication_connected[robot.id]
             robot_hostile_rooms = hostile_rooms if not is_offline else set()
+            rescue_target = self._rescue_target(
+                robot, robot_hostile_rooms, reserved_wreck_ids
+            )
+            if rescue_target is not None:
+                reserved_wreck_ids.add(rescue_target.id)
             if is_offline:
                 (
                     robot_energy_to_charger,
@@ -2556,7 +2657,19 @@ class World:
                     hostile_rooms,
                     known_edges=self.robot_known_edges[robot.id],
                 )
-            if extraction_phase:
+            if rescue_target is not None:
+                objective = None
+                decision_action = None
+                task_kind = "rescue"
+                target_room = rescue_target.position
+                priority_reward = max(
+                    100.0,
+                    max((item.reward for item in self.objectives if not item.complete), default=0.0) + 1.0,
+                )
+                log.append(
+                    f"{robot.id}: assigned to rescue destroyed teammate {rescue_target.id}"
+                )
+            elif extraction_phase:
                 objective = None
                 decision_action = None
                 task_kind = "extraction"
@@ -2741,7 +2854,9 @@ class World:
         joint_first_moves: dict[str, str] = {}
         joint_eligible_candidates = [
             candidate for candidate in candidates
-            if candidate[6] not in {"resource_recovery", "extraction", "extraction_recharge"}
+            if candidate[6] not in {
+                "resource_recovery", "extraction", "extraction_recharge", "rescue"
+            }
             and candidate[2].movement_speed == 1
             and self.communication_connected[candidate[2].id]
         ]
@@ -3132,6 +3247,8 @@ class World:
                         log.append(f"{robot.id}: returning to recharge at {target_room}")
                     elif task_kind == "resource_recovery":
                         log.append(f"{robot.id}: reached resource cache {target_room}")
+                    elif task_kind == "rescue":
+                        log.append(f"{robot.id}: reached the wreck at {target_room}")
                     break
 
             if moves_this_turn == 0:
@@ -3141,6 +3258,7 @@ class World:
 
         if extraction_phase:
             self._mark_extracted_robots(log)
+        self._finalize_unrescued_wrecks(log)
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
         self._observe_hostile_learning(robot_rooms_before_move, hostile_rooms_before_move, log)
         if any(
@@ -3205,7 +3323,7 @@ class World:
         )
 
     def _repair_damaged_robots(self, log: list[str]) -> None:
-        """Allow an active repair-capable robot to restore one co-located unit."""
+        """Repair a co-located unit or recover a salvageable destroyed robot."""
         repairers = sorted(
             (
                 robot for robot in self.robots
@@ -3216,32 +3334,42 @@ class World:
         )
         already_repaired: set[str] = set()
         for repairer in repairers:
-            if repairer.energy < self.repair_energy:
-                continue
             targets = [
                 robot for robot in self.robots
                 if robot.id not in already_repaired
-                and not robot.destroyed
+                and not robot.permanently_lost
                 and not robot.extracted
                 and robot.position == repairer.position
-                and robot.health < robot.max_health
+                and (robot.destroyed or robot.health < robot.max_health)
+                and (
+                    self.rescue_energy <= repairer.energy
+                    if robot.destroyed else self.repair_energy <= repairer.energy
+                )
             ]
             if not targets:
                 continue
             target = min(targets, key=lambda robot: (robot.health / robot.max_health, robot.id))
+            was_destroyed = target.destroyed
+            repair_cost = self.rescue_energy if was_destroyed else self.repair_energy
+            if repairer.energy < repair_cost:
+                continue
             was_disabled = target.health <= 0
             restored = min(self.repair_amount, target.max_health - target.health)
             target.health += restored
-            repairer.energy -= self.repair_energy
-            self.energy_consumed += self.repair_energy
+            if was_destroyed:
+                target.destroyed = False
+            repairer.energy -= repair_cost
+            self.energy_consumed += repair_cost
             already_repaired.add(target.id)
             self.recovery_metrics["repairs"] += 1
             self.recovery_metrics["health_restored"] += restored
             if was_disabled:
                 self.recovery_metrics["robots_recovered"] += 1
+            if was_destroyed:
+                self.recovery_metrics["wrecks_recovered"] += 1
             log.append(
-                f"{repairer.id}: repaired {target.id} (+{restored:g} health, "
-                f"-{self.repair_energy:g} energy)"
+                f"{repairer.id}: {'rescued and repaired wreck' if was_destroyed else 'repaired'} "
+                f"{target.id} (+{restored:g} health, -{repair_cost:g} energy)"
             )
 
     @property

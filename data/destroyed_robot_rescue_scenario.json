@@ -1,0 +1,39 @@
+{
+  "initially_known": ["A", "B", "C"],
+  "graph": {
+    "A": [{"target": "B", "cost": 1, "energy": 1}],
+    "B": [
+      {"target": "A", "cost": 1, "energy": 1},
+      {"target": "C", "cost": 1, "energy": 1}
+    ],
+    "C": [{"target": "B", "cost": 1, "energy": 1}]
+  },
+  "robots": [
+    {
+      "id": "R1",
+      "role": "Engineer",
+      "position": "A",
+      "energy": 10,
+      "max_energy": 10,
+      "abilities": ["repair"]
+    },
+    {
+      "id": "R2",
+      "role": "Scout",
+      "position": "C",
+      "energy": 4,
+      "max_energy": 4,
+      "abilities": ["scan"]
+    }
+  ],
+  "objectives": [],
+  "extraction_points": ["A"],
+  "events": [
+    {
+      "id": "scout_wrecked",
+      "turn": 1,
+      "type": "destroy_robot",
+      "robot_id": "R2"
+    }
+  ]
+}

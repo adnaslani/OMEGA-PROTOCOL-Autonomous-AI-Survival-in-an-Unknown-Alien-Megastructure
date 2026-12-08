@@ -130,6 +130,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ("Disable events", str(world.hostile_metrics["robot_losses"])),
         ("Destruction events", str(world.hostile_metrics["robots_destroyed"])),
         ("Repairs / robots recovered", f"{world.recovery_metrics['repairs']} / {world.recovery_metrics['robots_recovered']}"),
+        ("Wrecks rescued / permanently lost", f"{world.recovery_metrics['wrecks_recovered']} / {world.recovery_metrics['robots_permanently_lost']}"),
         ("Score: mission rewards", f"+{score['mission_rewards']:.2f}"),
         ("Score: exploration", f"+{score['exploration_rewards']:.2f}"),
         ("Score: survival", f"+{score['survival_rewards']:.2f}"),

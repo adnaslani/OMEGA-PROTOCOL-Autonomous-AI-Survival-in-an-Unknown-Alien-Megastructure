@@ -75,7 +75,8 @@ def plan_irreversible_sequence(
                          for room, edges in current.graph.items() for edge in edges)),
             tuple(sorted((robot.id, robot.position, round(robot.energy, 6),
                           round(robot.health, 6), tuple(sorted(robot.capabilities)),
-                          tuple(sorted(robot.cargo_items)), robot.equipment_capacity)
+                          tuple(sorted(robot.cargo_items)), robot.equipment_capacity,
+                          robot.destroyed, robot.permanently_lost, robot.extracted)
                          for robot in current.robots)),
             tuple(sorted((obj.id, obj.complete, obj.collected, obj.carrier_id,
                           obj.delivery_location)

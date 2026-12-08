@@ -15,6 +15,14 @@ from src.console import format_path, print_facts, print_section, print_table, pr
 from src.omega import World
 
 
+# Project-brief target scales (rooms, undirected links, robots, objectives).
+PROJECT_TARGET_SCALES = (
+    ("small_target", 100, 300, 3, 10),
+    ("medium_target", 1_000, 4_000, 8, 50),
+    ("large_target", 10_000, 40_000, 25, 250),
+)
+
+
 def build_scenario(
     room_count: int,
     robot_count: int,
@@ -99,6 +107,7 @@ def measure(
     *,
     edge_count: int | None = None,
     measure_memory: bool = True,
+    scale_profile: str = "scaled_tree",
 ) -> dict:
     actual_edge_count = room_count - 1 if edge_count is None else edge_count
     data = build_scenario(
@@ -107,6 +116,7 @@ def measure(
     world, elapsed_ms, peak_bytes = _run_turn(data, measure_memory=measure_memory)
     return {
         "measurement_scope": "production_controller_single_turn",
+        "scale_profile": scale_profile,
         "rooms": room_count,
         "edges": actual_edge_count,
         "robots": robot_count,
@@ -270,6 +280,7 @@ def main() -> None:
         description="Measure production mission turns on generated connected maps."
     )
     parser.add_argument("--include-extreme", action="store_true", help="also measure a 100,000-room, 500,000-link map with 10 robots and 50 objectives; skips memory tracing")
+    parser.add_argument("--target-scales", action="store_true", help="also measure the exact small, medium, and large map/team sizes listed in the project brief")
     parser.add_argument("--maximum-only", action="store_true", help="run only the maximum-map one-turn workload (100,000 rooms, 500,000 links, 10 robots, 50 objectives)")
     parser.add_argument("--complete-extreme", action="store_true", help="also complete a small 100,000-room mission")
     parser.add_argument("--full-extreme", action="store_true", help="run a complete 100-robot/2,000-objective mission and a 100,000-room production turn at the same load")
@@ -292,7 +303,14 @@ def main() -> None:
     workloads = [] if args.full_extreme or args.maximum_only else [(100, 3, 10), (1_000, 5, 25), (10_000, 10, 50)]
     rows = []
     for rooms, robots, objectives in workloads:
-        rows.append(measure(rooms, robots, objectives))
+        rows.append(measure(rooms, robots, objectives, scale_profile="scaled_tree"))
+    if args.target_scales and not args.full_extreme and not args.maximum_only:
+        for profile, rooms, links, robots, objectives in PROJECT_TARGET_SCALES:
+            rows.append(measure(
+                rooms, robots, objectives, edge_count=links,
+                measure_memory=profile != "large_target",
+                scale_profile=profile,
+            ))
     if (args.include_extreme or args.maximum_only) and not args.full_extreme:
         rows.append(measure(
             args.maximum_rooms, 10, 50,
@@ -313,8 +331,8 @@ def main() -> None:
         )
         print_section("Measured workloads")
         print_table(
-            ["Rooms", "Links", "Robots", "Objectives", "Time", "Peak step memory", "Searches", "Expanded", "Candidate pruning"],
-            [(f"{r['rooms']:,}", f"{r['edges']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
+            ["Profile", "Rooms", "Links", "Robots", "Objectives", "Time", "Peak step memory", "Searches", "Expanded", "Candidate pruning"],
+            [(r["scale_profile"], f"{r['rooms']:,}", f"{r['edges']:,}", r["robots"], r["objectives"], f"{r['elapsed_ms']:.1f} ms",
               f"{r['peak_memory_bytes']:,} bytes" if r["peak_memory_bytes"] else "not measured", r["search_calls"], f"{r['expanded_nodes']:,}",
               f"{r['candidate_pruning_pct']:.1f}%") for r in rows],
         )
@@ -322,6 +340,7 @@ def main() -> None:
         print_facts([
             ("CSV file", format_path(output)),
             ("Measurement scope", "production World.step; one turn, not a complete mission"),
+            ("Scale profiles", "scaled_tree rows are reduced workloads; *_target rows use exact project-brief dimensions"),
             ("Maximum-map memory", "step allocation only; untraced maximum-map row excludes graph/world baseline memory"),
         ])
     if args.complete_extreme:

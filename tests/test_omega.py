@@ -1102,13 +1102,13 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
         self.assertTrue(any("repaired scout" in event for event in events))
 
-    def test_destroyed_robot_is_permanent_and_cannot_be_repaired(self):
+    def test_destroyed_robot_can_be_rescued_and_permanent_loss_cannot(self):
         world = World({
-            "graph": {"A": []},
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
             "robots": [
-                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 3,
+                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 5,
                  "abilities": ["repair"]},
-                {"id": "scout", "role": "Scout", "position": "A", "energy": 0},
+                {"id": "scout", "role": "Scout", "position": "B", "energy": 0},
             ],
             "objectives": [],
             "events": [{
@@ -1117,15 +1117,41 @@ class AssignmentAndSimulationTests(unittest.TestCase):
             }],
         })
 
-        events = world.step()
-
+        first_events = world.step()
         scout = next(robot for robot in world.robots if robot.id == "scout")
-        self.assertEqual(scout.health, 0)
-        self.assertTrue(scout.destroyed)
         self.assertEqual(scout.status, "destroyed")
-        self.assertEqual(world.recovery_metrics["robots_recovered"], 0)
-        self.assertEqual(world.hostile_metrics["robots_destroyed"], 1)
-        self.assertTrue(any("destroyed and cannot be recovered" in event for event in events))
+        self.assertEqual(next(robot for robot in world.robots if robot.id == "engineer").position, "B")
+        self.assertTrue(any("assigned to rescue destroyed teammate scout" in event for event in first_events))
+
+        rescue_events = world.step()
+        self.assertEqual(scout.status, "damaged")
+        self.assertEqual(scout.health, 25)
+        self.assertEqual(world.recovery_metrics["robots_recovered"], 1)
+        self.assertEqual(world.recovery_metrics["wrecks_recovered"], 1)
+        self.assertTrue(any("rescued and repaired wreck scout" in event for event in rescue_events))
+
+        permanent_world = World({
+            "graph": {"A": []},
+            "robots": [
+                {"id": "engineer", "role": "Engineer", "position": "A", "energy": 5,
+                 "abilities": ["repair"]},
+                {"id": "scout", "role": "Scout", "position": "A", "energy": 0},
+            ],
+            "objectives": [],
+            "events": [{
+                "id": "core_failure", "turn": 1, "type": "destroy_robot",
+                "robot_id": "scout", "permanent": True,
+            }],
+        })
+        permanent_world.step()
+        permanent_scout = next(robot for robot in permanent_world.robots if robot.id == "scout")
+        self.assertEqual(permanent_scout.health, 0)
+        self.assertTrue(permanent_scout.destroyed)
+        self.assertTrue(permanent_scout.permanently_lost)
+        self.assertEqual(permanent_scout.status, "lost")
+        self.assertEqual(permanent_world.recovery_metrics["wrecks_recovered"], 0)
+        self.assertEqual(permanent_world.recovery_metrics["robots_permanently_lost"], 1)
+        self.assertEqual(permanent_world.hostile_metrics["robots_destroyed"], 1)
 
     def test_robot_status_distinguishes_full_health_and_disabled(self):
         world = make_world(
