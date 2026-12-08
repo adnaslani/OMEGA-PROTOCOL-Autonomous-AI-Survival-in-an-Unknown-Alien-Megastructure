@@ -1,122 +1,3 @@
-OMEGA PROTOCOL: Autonomous AI Survival in an Unknown Alien Megastructure
-
-PROBLEM DESCRIPTION:
-A team of autonomous exploration robots has entered an enormous alien megastructure beneath the surface of a distant planet. The structure contains thousands of interconnected chambers, unknown technologies, energy sources, dangerous traps, hostile autonomous machines, and sealed areas. The robots must explore the structure, recover valuable artifacts, activate ancient systems, rescue stranded units, and reach an extraction point. However, the environment is only partially known. Some chambers remain unexplored, doors can close permanently, energy supplies are limited, and hostile machines react to the robots' movements. The objective is to develop an algorithmic system that coordinates multiple robots to maximize mission success while minimizing energy consumption, exploration time, robot losses, and computational cost. The system must continuously make decisions under uncertainty and recover from unexpected events.
-
-MAIN OBJECTIVES:
-1. Represent the megastructure as a large graph of interconnected chambers.
-2. Coordinate multiple robots with different abilities and resource constraints.
-3. Explore unknown areas while maintaining and updating the map.
-4. Find routes to objectives while avoiding traps and hostile units.
-5. Allocate energy, equipment, and recovered resources among robots.
-6. Assign objectives according to urgency, reward, distance, risk, and robot capabilities.
-7. Detect dead ends, dangerous regions, and potentially irreversible decisions.
-8. Predict hostile-machine behavior from observed movements.
-9. Recover when robots are damaged, disconnected, or destroyed.
-10. Re-plan when doors close, corridors collapse, or new hazards appear.
-11. Reduce redundant exploration by sharing information between robots.
-12. Produce high-quality decisions within strict runtime and memory limits.
-
-ENVIRONMENT REPRESENTATION:
-Represent the megastructure as a directed or undirected graph G = (V, E). Vertices represent chambers, rooms, or important locations. Edges represent corridors, doors, elevators, or teleportation links. Each edge has a travel cost, energy cost, risk level, and availability status. Some vertices and edges are initially unknown. The graph changes as robots explore and discover new information. Students must select appropriate graph data structures and justify their choices.
-
-ROBOT MODEL:
-Each robot has a current position, energy level, health, sensor range, cargo capacity, movement speed, reliability, and special abilities. Example robot types include Scout, Engineer, Guardian, Carrier, and Hacker. Scouts detect hidden chambers and traps. Engineers open sealed doors and repair systems. Guardians protect other robots. Carriers transport heavy artifacts. Hackers disable security systems. Students must coordinate robots while respecting their capabilities and physical constraints.
-
-REQUIREMENT 1 - GRAPH SEARCH AND NAVIGATION:
-Implement efficient navigation through known and partially explored areas. The system must select routes based on distance, energy, risk, and mission objectives. Investigate Breadth-First Search, Depth-First Search, Dijkstra's algorithm, A* search, and incremental graph-search algorithms. Students must compare at least two navigation strategies experimentally.
-
-REQUIREMENT 2 - MULTI-ROBOT COORDINATION:
-Assign robots to exploration tasks and mission objectives. Prevent unnecessary duplication of work and resolve conflicts when robots need to use the same corridor or occupy the same chamber. Investigate bipartite matching, task allocation, multi-agent pathfinding, and Conflict-Based Search. The system must explain how assignments and routes are updated when conditions change.
-
-REQUIREMENT 3 - RESOURCE OPTIMIZATION:
-Movement, scanning, combat, door opening, and repairs consume energy. Each robot has limited energy and cargo capacity. The system must decide when to continue exploring, return to recharge, transport an artifact, or reserve energy for emergencies. Investigate greedy algorithms, dynamic programming, knapsack optimization, and branch and bound. Resource allocation decisions must respect the available energy and equipment.
-
-REQUIREMENT 4 - HOSTILE AI AND ADVERSARIAL PLANNING:
-Hostile machines patrol the environment, protect important chambers, pursue detected robots, and sometimes block escape routes. Students must design strategies that account for hostile responses. Possible techniques include minimax search, alpha-beta pruning, heuristic evaluation, Monte Carlo Tree Search, and probabilistic behavior prediction. The system should consider whether avoiding an enemy is better than confronting it.
-
-REQUIREMENT 5 - DYNAMIC EVENTS:
-The environment changes during the simulation. Events may include collapsing corridors, closing doors, robot damage, communication failures, hostile-machine behavior changes, reactor shutdowns, newly discovered chambers, and blocked extraction routes. The system must detect which previous decisions have become invalid and update affected parts of the solution without unnecessarily restarting the entire planning process.
-
-REQUIREMENT 6 - PARTIAL OBSERVABILITY:
-Robots do not initially know the complete map. They must decide whether to explore unknown areas, collect additional information, or pursue known objectives. Students should investigate exploration heuristics and compare the value of discovering new information against the cost and risk of exploration.
-
-REQUIREMENT 7 - IRREVERSIBLE DECISIONS:
-Some actions permanently alter the environment. Opening a reactor might reveal a shortcut while exposing nearby chambers to radiation. Activating a system might unlock new areas but disable other routes. Students must identify potentially irreversible actions and develop strategies to evaluate their long-term consequences.
-
-REQUIREMENT 8 - SEARCH-SPACE REDUCTION:
-The combined state of the environment may include robot positions, energy levels, health, inventory, discovered chambers, hostile-machine locations, active objectives, and available routes. The number of possible states can become enormous. Students must use appropriate techniques such as pruning, memoization, state compression, heuristic search, dominance rules, duplicate-state elimination, or beam search. They must measure how effectively these techniques reduce computation.
-
-INPUT:
-1. Initial megastructure map and known connections.
-2. Unknown or unexplored regions.
-3. Robot specifications, positions, abilities, and initial resources.
-4. Mission objectives, rewards, priorities, and deadlines.
-5. Known hazards and hostile-machine observations.
-6. Rules for movement, energy consumption, damage, doors, and extraction.
-7. Dynamic events or a probability model for generating them.
-8. Computational time and memory limits.
-
-OUTPUT:
-1. Robot-to-objective assignments.
-2. Planned routes for each robot.
-3. Exploration priorities.
-4. Energy and equipment allocation.
-5. Predicted hostile encounters.
-6. Responses to dynamic events.
-7. Recovery and extraction decisions.
-8. Final mission outcome.
-9. Overall mission score.
-10. Detailed performance statistics.
-
-EVALUATION METRICS:
-The system must report mission success rate, artifacts recovered, percentage of the environment explored, robot survival rate, total energy consumed, total mission completion time, number of collisions, number of blocked movements, number of hostile encounters, number of failed objectives, graph nodes explored, search states evaluated, average re-planning time, total execution time, peak memory consumption, and search-space reduction percentage.
-
-DATASET SIZES:
-SMALL: 100 chambers, 300 connections, 3 robots, 10 objectives.
-MEDIUM: 1,000 chambers, 4,000 connections, 8 robots, 50 objectives.
-LARGE: 10,000 chambers, 40,000 connections, 25 robots, 250 objectives.
-EXTREME: 100,000 chambers, 500,000 connections, 100 robots, 2,000 objectives.
-These sizes are target benchmarks. Students should document any limitations and may use appropriately scaled test cases when exact algorithms become computationally impractical.
-
-MANDATORY ALGORITHM REQUIREMENTS:
-Each team must implement at least four techniques:
-1. A graph-search algorithm for navigation.
-2. An optimization algorithm for allocating robots or resources.
-3. A multi-agent coordination algorithm that handles conflicting movements or tasks.
-4. A dynamic or adversarial planning technique that responds to changing conditions.
-At least one algorithm must be designed or significantly modified by the students. Students must compare at least two approaches to a major subproblem. Core algorithmic logic must be implemented and analyzed by students rather than delegated entirely to an external optimization library.
-
-COMPLEXITY ANALYSIS:
-For each major algorithm, provide best-case, average-case where meaningful, and worst-case time complexity, space complexity, and practical performance measurements. Explain the relevant input parameters and distinguish theoretical complexity from observed runtime. Provide correctness arguments where formal guarantees are possible. For heuristic algorithms, explain their assumptions, expected behavior, limitations, and cases where they may fail.
-
-ADVANCED CHALLENGE 1 - LEARNING WITHOUT KNOWING THE MAP:
-The robots begin with incomplete information and improve their decisions as they discover new areas. Compare strategies that balance information gathering against immediate mission rewards. Evaluate exploration efficiency, mission success, and computational cost.
-
-ADVANCED CHALLENGE 2 - COOPERATIVE PLANNING UNDER COMMUNICATION FAILURE:
-Robots can temporarily lose contact with the central controller. They must continue operating using local information and later reconcile conflicting plans when communication returns. Measure the effect of communication failures on mission performance.
-
-ADVANCED CHALLENGE 3 - IRREVERSIBLE ENVIRONMENTAL CHANGES:
-Develop a planning method that evaluates actions with permanent consequences. Compare a strategy that considers only immediate rewards with one that accounts for future consequences. Demonstrate scenarios in which short-term decisions lead to worse long-term outcomes.
-
-ADVANCED CHALLENGE 4 - HYBRID OPTIMIZATION:
-Develop a hybrid approach combining multiple techniques, such as heuristic task assignment, A* navigation, local search, constraint repair, and dynamic re-planning. Compare the hybrid approach with simpler baselines using solution quality, runtime, memory, and search states explored.
-
-SCORING MODEL:
-A possible score is:
-Final Score = Mission Rewards + Exploration Rewards + Survival Rewards - Energy Penalties - Robot Loss Penalties - Mission Failure Penalties - Computational Cost Penalties.
-Students must define a precise scoring function, explain the weights, and ensure that the evaluation rewards successful and efficient decisions rather than exploration alone.
-
-DELIVERABLES:
-1. Source code with modular architecture, documentation, build instructions, execution instructions, and test cases.
-2. Technical report containing the formal problem definition, assumptions, mathematical formulation, data structures, algorithm designs, pseudocode, correctness arguments, complexity analysis, and limitations.
-3. Experimental evaluation comparing algorithms across different dataset sizes.
-4. Performance graphs and tables showing runtime, memory, mission quality, and scalability.
-5. Demonstration using a previously unseen environment.
-6. Final presentation explaining the design decisions, algorithmic trade-offs, and experimental findings.
-
-ASSESSMENT CRITERIA:
-The project will be evaluated on problem decomposition, algorithm selection, original algorithm design, data structure selection, correctness, time and space complexity analysis, search-space reduction, multi-agent coordination, dynamic re-planning, resource optimization, experimental methodology, and scalability. A visually impressive simulation with weak algorithms will not receive a high grade. A basic 2D visualization is sufficient; the primary focus is algorithmic reasoning and measurable performance.
 ## Running the starter simulation
 
 Requires Python 3.10 or newer. From the project directory, run:
@@ -329,11 +210,9 @@ The default sample mission remains available with `python main.py`.
 
 Current coverage includes BFS/DFS baselines, Dijkstra/A* comparison, incremental LPA* replanning after edge changes, Hungarian/greedy task assignment with urgency and deadlines, bounded CBS in live movement coordination with a prioritized fallback, energy/recharging/cargo constraints, dynamic-programming and branch-and-bound equipment allocation with a greedy baseline, in-mission energy/equipment recovery, partial-map exploration comparison, bounded irreversible-action lookahead, local robot repair, the full weighted mission-score categories, dynamic route replanning, private map exploration and reconciliation during communication outages, robot-specific sensor range and movement speed, seeded movement/scan reliability, and shallow minimax plus adaptive seeded probabilistic hostile behavior. Benchmark CSVs and report charts are generated separately from the live simulation.
 
-The end-to-end controller benchmark compares the combined hybrid setup (optimal matching, information-gain exploration, bounded joint planning, and CBS) against a simple baseline (greedy assignment, nearest-frontier exploration, no joint lookahead, and fixed-priority coordination) on the same seeded mission variants. It records completion, score, energy, collisions, blocked moves, runtime, search effort, and optionally peak Python memory. Runtime is measured in an untraced pass; `--measure-memory` adds a separate pass that starts tracing before `World` construction. The peak therefore includes the world graph and simulation allocations, but excludes the prebuilt scenario input and Python interpreter baseline. Run `python benchmarks/hybrid_controller_benchmark.py --measure-memory`; use `--scenarios 40` for a larger paired sample. Results are written to `benchmarks/results/hybrid_controller.csv`. This is a controlled end-to-end comparison, not proof that the hybrid configuration wins on every map or a substitute for isolated algorithm comparisons.
+The end-to-end controller benchmark compares the combined hybrid setup (optimal matching, information-gain exploration, bounded joint planning, and CBS) against a simple baseline (greedy assignment, nearest-frontier exploration, no joint lookahead, and fixed-priority coordination) on the same seeded mission variants. It records completion, score, energy, collisions, blocked moves, runtime, and search effort so the contribution and cost of the combined design can be inspected together. Run `python benchmarks/hybrid_controller_benchmark.py`; use `--scenarios 40` for a larger paired sample, and add `--measure-memory` for separate memory-traced runs. The memory figure measures peak simulation allocations after the `World` is created, so it excludes the graph and world baseline. Results are written to `benchmarks/results/hybrid_controller.csv`. This is a controlled end-to-end comparison, not proof that the hybrid configuration wins on every map or a substitute for isolated algorithm comparisons.
 
-The checked-in run uses 20 paired seeds (`20261208`–`20261227`), with a 30-turn cap. The hybrid profile completed all objectives in 55% of missions and completed 77% of objectives on average; the simple profile reached 40% and 71%. Mean score was 37.96 versus 31.23. Mean simulation time was 573.5 ms versus 6.3 ms on the machine used for this run, reflecting the additional planning effort. Mean peak Python memory was 1.05 MiB versus 0.03 MiB, measured from `World` construction through mission completion. Both profiles recorded zero physical collisions; the hybrid profile had 30.9 blocked moves per run versus 38.5 for the baseline. This is evidence from a small generated scenario family, not a universal performance guarantee. Joint-state counts and results per seed are included in the CSV.
-
-The chart generator also creates four hybrid-controller figures for mission quality, runtime, peak memory, and search effort. It requires the hybrid CSV to contain memory measurements, so run the benchmark with `--measure-memory` before refreshing all figures with `python benchmarks/create_result_charts.py`.
+The checked-in run uses 20 paired seeds (`20261208`–`20261227`), with a 30-turn cap. The hybrid profile completed all objectives in 55% of missions and completed 77% of objectives on average; the simple profile reached 40% and 71%. Mean score was 37.96 versus 31.23. Mean simulation time was 464.5 ms versus 4.1 ms on the machine used for this run, reflecting the additional planning effort. Both profiles recorded zero physical collisions; the hybrid profile had 30.9 blocked moves per run versus 38.5 for the baseline. This is evidence from a small generated scenario family, not a universal performance guarantee. Joint-state counts and results per seed are included in the CSV.
 
 The remaining scope is narrower than the full brief in these areas:
 
