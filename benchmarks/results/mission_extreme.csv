@@ -1,3 +1,3 @@
 measurement_scope,rooms,robots,objectives,mission_complete,turns,elapsed_ms,expanded_nodes,joint_states,joint_reduction_pct,peak_memory_bytes
-complete_mission_100_robots_2000_objectives,1000,100,2000,1,33,77257.265,898775,8224,66.979,
-production_controller_single_turn_100k_rooms_100_robots_2000_objectives,100000,100,2000,0,1,11336.489,2000000,0,0.0,
+complete_mission_100_robots_2000_objectives,1000,100,2000,1,33,55064.061,898775,8224,66.979,
+production_controller_single_turn_100k_rooms_100_robots_2000_objectives,100000,100,2000,0,1,7537.227,2000000,0,0.0,

@@ -60,7 +60,12 @@ def build_map(seed: int, width: int = 10, height: int = 10) -> dict:
 
 
 def simulate(data: dict, strategy: str, max_turns: int, *, measure_memory: bool = False) -> dict:
-    world = World(data, exploration_strategy=strategy)
+   
+    world = World(
+        data,
+        exploration_strategy=strategy,
+        joint_search_enabled=False,
+    )
     total_edges = sum(len(edges) for edges in world.graph.values())
     if measure_memory:
         tracemalloc.start()
@@ -115,11 +120,29 @@ def main() -> None:
         seed = args.seed + index
         variant = build_map(seed)
         for strategy in measurements:
+            print(
+                f"Map {index + 1}/{args.scenarios} | {strategy}: running simulation...",
+                flush=True,
+            )
             result = simulate(variant, strategy, args.max_turns)
-            memory_result = simulate(variant, strategy, args.max_turns, measure_memory=True)
-            result["peak_memory_bytes"] = memory_result["peak_memory_bytes"]
+            result["peak_memory_bytes"] = ""
+            if index == 0:
+                print(
+                    f"Map {index + 1}/{args.scenarios} | {strategy}: measuring representative peak memory...",
+                    flush=True,
+                )
+                memory_result = simulate(
+                    variant, strategy, args.max_turns, measure_memory=True
+                )
+                result["peak_memory_bytes"] = memory_result["peak_memory_bytes"]
             measurements[strategy].append(result)
             rows.append({"scenario": index + 1, "seed": seed, "strategy": strategy, **result})
+            print(
+                f"Map {index + 1}/{args.scenarios} | {strategy}: "
+                f"{result['rooms_discovered']}/{result['rooms']} rooms, "
+                f"{result['turns']} turns, {result['runtime_ms']:.1f} ms",
+                flush=True,
+            )
 
     output = args.output if args.output.is_absolute() else ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -145,13 +168,19 @@ def main() -> None:
         complete = statistics.mean(row["completed"] for row in results) * 100
         runtime = statistics.mean(row["runtime_ms"] for row in results)
         expansions = statistics.mean(row["expanded_nodes"] for row in results)
+        memory_samples = [
+            row["peak_memory_bytes"] for row in results
+            if row["peak_memory_bytes"] != ""
+        ]
+        peak_memory = statistics.mean(memory_samples) if memory_samples else 0
         summary_rows.append((
             "Nearest frontier" if strategy == "nearest" else "Information gain",
             f"{coverage:.1f}%", f"{links:.1f}%", f"{complete:.1f}%",
             f"{energy:.1f}", f"{turns:.1f}", f"{runtime:.1f} ms", f"{expansions:.0f}",
+            f"{peak_memory:,.0f} bytes",
         ))
     print_table(
-        ["Strategy", "Rooms mapped", "Links mapped", "Maps complete", "Energy used", "Turns", "Mean time", "Search expansions"],
+        ["Strategy", "Rooms mapped", "Links mapped", "Maps complete", "Energy used", "Turns", "Mean time", "Search expansions", "Peak memory (first map)"],
         summary_rows,
     )
     print_section("Saved data")

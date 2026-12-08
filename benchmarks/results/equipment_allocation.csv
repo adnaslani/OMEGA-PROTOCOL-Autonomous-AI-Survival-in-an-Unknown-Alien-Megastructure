@@ -1,4 +1,4 @@
 measurement_scope,strategy,total_value,total_weight,assigned_items,elapsed_ms,repeats,states_evaluated,states_pruned,search_complete
-equipment_loadout_only,greedy,658.0,11,9,0.0275,5,0,0,1
-equipment_loadout_only,dynamic_programming,659.0,12,9,2.4659,5,1156,2243,1
-equipment_loadout_only,branch_and_bound,659.0,12,9,0.2472,5,179,119,1
+equipment_loadout_only,greedy,658.0,11,9,0.0214,5,0,0,1
+equipment_loadout_only,dynamic_programming,659.0,12,9,2.0994,5,1156,2243,1
+equipment_loadout_only,branch_and_bound,659.0,12,9,0.7404,5,179,119,1

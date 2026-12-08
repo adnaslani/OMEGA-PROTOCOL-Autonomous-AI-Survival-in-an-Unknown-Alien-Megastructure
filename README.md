@@ -253,7 +253,7 @@ The default exploration policy chooses a reachable frontier by unknown exits per
 
     python benchmarks/exploration_strategy_benchmark.py
 
-The benchmark writes paired results to benchmarks/results/exploration_strategy.csv. It reports room and connection coverage, fully mapped maps, scans, energy, turns, path-search effort, runtime, and peak memory for 100-room maps. Runtime and memory are measured in separate runs. These generated maps isolate exploration from mission assignment and hostile behavior; they complement the full-mission benchmark rather than predict every mission outcome.
+The benchmark writes paired results to benchmarks/results/exploration_strategy.csv and prints progress after each strategy/map run. Since each generated map has one scout and no mission objectives, it disables the multi-robot joint lookahead and measures the two frontier policies with the production route planner. Runtime is measured for every run; peak memory is traced on the first paired map only, with that representative value recorded on each strategy's first CSV row. This avoids repeating the expensive memory-traced simulation for every seed. The benchmark reports room and connection coverage, scans, energy, turns, path-search effort, runtime, and representative peak memory for 100-room maps. These generated maps isolate exploration from mission assignment and hostile behavior; they complement the full-mission benchmark rather than predict every mission outcome.
 
 To demonstrate exploration on a fresh generated map, run:
 

@@ -115,13 +115,17 @@ class World:
         *,
         assignment_strategy: str = "optimal",
         exploration_strategy: str = "information_gain",
+        joint_search_enabled: bool = True,
     ):
         if assignment_strategy not in {"optimal", "greedy"}:
             raise ValueError("assignment_strategy must be 'optimal' or 'greedy'")
         if exploration_strategy not in {"information_gain", "nearest"}:
             raise ValueError("exploration_strategy must be 'information_gain' or 'nearest'")
+        if not isinstance(joint_search_enabled, bool):
+            raise ValueError("joint_search_enabled must be a boolean")
         self.assignment_strategy = assignment_strategy
         self.exploration_strategy = exploration_strategy
+        self.joint_search_enabled = joint_search_enabled
         if not isinstance(data, dict) or not isinstance(data.get("graph"), dict):
             raise ValueError("scenario must contain a graph object")
         self.random_seed = data.get("seed", 0)
@@ -1901,7 +1905,7 @@ class World:
         self.joint_state_metrics["robot_limit_fallbacks"] += max(
             0, len(candidates) - len(joint_candidates)
         )
-        if joint_candidates:
+        if joint_candidates and self.joint_search_enabled:
             started = perf_counter_ns()
             joint_robot_ids = {candidate[2].id for candidate in joint_candidates}
             joint_objective_ids = {
