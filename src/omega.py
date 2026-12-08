@@ -65,6 +65,9 @@ class Robot:
     equipment_abilities: list[str] = field(default_factory=list)
     max_health: float | None = None
     destroyed: bool = False
+    sensor_range: int = 1
+    movement_speed: int = 1
+    reliability: float = 1.0
 
     def __post_init__(self) -> None:
         if self.max_energy is None:
@@ -129,6 +132,38 @@ class MissionResource:
     value: float | None = None
     collected: bool = False
     known: bool = False
+
+
+class _KnowledgeEdge:
+    """Read-only edge proxy whose known flag comes from one robot's map."""
+
+    __slots__ = ("_edge", "known")
+
+    def __init__(self, edge: Edge, known: bool):
+        self._edge = edge
+        self.known = known
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._edge, name)
+
+
+class _RobotMapView:
+    """Lazy graph view that hides links absent from a disconnected robot's map."""
+
+    def __init__(self, graph: dict[str, list[Edge]], known_edges: set[tuple[str, str]]):
+        self._graph = graph
+        self._known_edges = known_edges
+        self._cache: dict[str, list[_KnowledgeEdge]] = {}
+
+    def get(self, room: str, default=None):
+        if room not in self._graph:
+            return default
+        if room not in self._cache:
+            self._cache[room] = [
+                _KnowledgeEdge(edge, (room, edge.target) in self._known_edges)
+                for edge in self._graph[room]
+            ]
+        return self._cache[room]
 
 
 class World:
@@ -338,6 +373,25 @@ class World:
             if robot.destroyed and robot.health != 0:
                 raise ValueError(f"destroyed robot {robot.id!r} must have zero health")
             if (
+                not isinstance(robot.sensor_range, int)
+                or isinstance(robot.sensor_range, bool)
+                or robot.sensor_range < 1
+            ):
+                raise ValueError(f"robot {robot.id!r} sensor_range must be a positive integer")
+            if (
+                not isinstance(robot.movement_speed, int)
+                or isinstance(robot.movement_speed, bool)
+                or robot.movement_speed < 1
+            ):
+                raise ValueError(f"robot {robot.id!r} movement_speed must be a positive integer")
+            if (
+                not isinstance(robot.reliability, (int, float))
+                or isinstance(robot.reliability, bool)
+                or not math.isfinite(robot.reliability)
+                or not 0 <= robot.reliability <= 1
+            ):
+                raise ValueError(f"robot {robot.id!r} reliability must be between 0 and 1")
+            if (
                 not math.isfinite(robot.max_health)
                 or robot.max_health <= 0
                 or robot.health > robot.max_health
@@ -432,8 +486,26 @@ class World:
             | robot_starts
             | visible_endpoints
         )
+        initially_known_links = {
+            (source, edge.target)
+            for source, edges in self.graph.items()
+            for edge in edges
+            if edge.known
+        }
+        self.robot_discovered: dict[str, set[str]] = {
+            robot.id: set(self.discovered) for robot in self.robots
+        }
+        self.robot_known_edges: dict[str, set[tuple[str, str]]] = {
+            robot.id: set(initially_known_links) for robot in self.robots
+        }
         for resource in self.resources:
             resource.known = resource.known or resource.room in self.discovered
+        initially_known_resources = {
+            resource.id for resource in self.resources if resource.known
+        }
+        self.robot_known_resources: dict[str, set[str]] = {
+            robot.id: set(initially_known_resources) for robot in self.robots
+        }
         self._initial_discovered = set(self.discovered)
         raw_scoring_weights = data.get("scoring", {})
         if not isinstance(raw_scoring_weights, dict):
@@ -498,7 +570,12 @@ class World:
             "local_task_turns": 0,
             "reconnections": 0,
             "assignment_reconciliations": 0,
+            "map_reconciliations": 0,
+            "rooms_shared_after_outage": 0,
+            "links_shared_after_outage": 0,
         }
+        self.reliability_metrics = {"actions": 0, "failures": 0}
+        self._reliability_attempts: dict[tuple[int, str, str], int] = {}
         self.event_metrics = {
             "applied": 0,
             "routes_invalidated": 0,
@@ -597,12 +674,104 @@ class World:
     def _edge_key(first: str, second: str) -> frozenset[str]:
         return frozenset((first, second))
 
+    def _robot_graph(self, robot: Robot):
+        if self.communication_connected[robot.id]:
+            return self.graph
+        return _RobotMapView(self.graph, self.robot_known_edges[robot.id])
+
+    def _share_global_map(self) -> None:
+        known_edges = {
+            (source, edge.target)
+            for source, edges in self.graph.items()
+            for edge in edges
+            if edge.known
+        }
+        for robot_id, connected in self.communication_connected.items():
+            if connected:
+                self.robot_discovered[robot_id].update(self.discovered)
+                self.robot_known_edges[robot_id].update(known_edges)
+                self.robot_known_resources[robot_id].update(
+                    resource.id for resource in self.resources if resource.known
+                )
+
+    def _record_room_discovered(self, robot_id: str, room: str) -> bool:
+        """Record a room locally and publish it only while its robot is online."""
+        self.robot_discovered[robot_id].add(room)
+        if not self.communication_connected[robot_id]:
+            return False
+        is_new = room not in self.discovered
+        if is_new:
+            self.discovered.add(room)
+            self.exploration_metrics["rooms_revealed"] += 1
+            self._share_global_map()
+        return is_new
+
+    def _reconcile_robot_map(self, robot_id: str, log: list[str]) -> None:
+        local_rooms = self.robot_discovered[robot_id]
+        new_rooms = local_rooms - self.discovered
+        known_global = {
+            (source, edge.target)
+            for source, edges in self.graph.items()
+            for edge in edges
+            if edge.known
+        }
+        new_links = self.robot_known_edges[robot_id] - known_global
+        self.discovered.update(local_rooms)
+        for source, target in self.robot_known_edges[robot_id]:
+            edge = next(
+                (item for item in self.graph.get(source, []) if item.target == target),
+                None,
+            )
+            if edge is not None:
+                edge.known = True
+        for resource in self.resources:
+            if resource.id in self.robot_known_resources[robot_id]:
+                resource.known = True
+        shared_links = len({frozenset(edge) for edge in new_links})
+        self.exploration_metrics["rooms_revealed"] += len(new_rooms)
+        for room in sorted(local_rooms):
+            self._reveal_resources_in_room(room, log, robot_id)
+        self.communication_metrics["map_reconciliations"] += 1
+        self.communication_metrics["rooms_shared_after_outage"] += len(new_rooms)
+        self.communication_metrics["links_shared_after_outage"] += shared_links
+        log.append(
+            f"COMMS {robot_id}: merged local map (+{len(new_rooms)} rooms, "
+            f"+{shared_links} links)"
+        )
+        self._share_global_map()
+
+    def _action_succeeds(self, robot: Robot, action: str) -> bool:
+        """Use a stable seeded draw so reliability tests and runs are repeatable."""
+        self.reliability_metrics["actions"] += 1
+        if robot.reliability >= 1.0:
+            return True
+        key = (self.turn, robot.id, action)
+        attempt = self._reliability_attempts.get(key, 0)
+        self._reliability_attempts[key] = attempt + 1
+        payload = f"{self.random_seed}:{self.turn}:{robot.id}:{action}:{attempt}".encode()
+        sample = int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") / 2**64
+        if sample < robot.reliability:
+            return True
+        self.reliability_metrics["failures"] += 1
+        return False
+
     def _reveal_resources_in_room(self, room: str, log: list[str], robot_id: str) -> None:
         for resource in self.resources:
-            if resource.room == room and not resource.known:
-                resource.known = True
+            known_to_robot = resource.id in self.robot_known_resources[robot_id]
+            if resource.room == room and not known_to_robot:
+                self.robot_known_resources[robot_id].add(resource.id)
                 self.resource_metrics["discovered"] += 1
-                log.append(f"{robot_id}: discovered {resource.kind} cache {resource.id} at {room}")
+                if self.communication_connected[robot_id]:
+                    resource.known = True
+                    for teammate_id, connected in self.communication_connected.items():
+                        if connected:
+                            self.robot_known_resources[teammate_id].add(resource.id)
+                    log.append(f"{robot_id}: discovered {resource.kind} cache {resource.id} at {room}")
+                else:
+                    log.append(
+                        f"{robot_id}: locally discovered {resource.kind} cache "
+                        f"{resource.id} at {room} (map not shared during outage)"
+                    )
 
     def _collect_resources_at_room(self, robot: Robot, log: list[str]) -> None:
         """Collect known resources at a robot's location and reallocate recovered gear."""
@@ -610,7 +779,11 @@ class World:
             return
         self._reveal_resources_in_room(robot.position, log, robot.id)
         for resource in sorted(self.resources, key=lambda item: item.id):
-            if resource.collected or not resource.known or resource.room != robot.position:
+            if (
+                resource.collected
+                or resource.id not in self.robot_known_resources[robot.id]
+                or resource.room != robot.position
+            ):
                 continue
             if resource.kind == "energy":
                 gained = min(resource.amount, max(0.0, robot.max_energy - robot.energy))
@@ -837,11 +1010,33 @@ class World:
         }
 
     def scan(self, robot_id: str) -> list[str]:
-        """Reveal unknown connections and adjacent rooms from one robot's room."""
+        """Reveal map information inside this robot's graph-hop sensor radius."""
         robot = next(robot for robot in self.robots if robot.id == robot_id)
         if "scan" not in robot.capabilities:
             return []
-        unknown_edges = [edge for edge in self.graph.get(robot.position, []) if not edge.known]
+        known_edges = self.robot_known_edges[robot_id]
+        distances = {robot.position: 0}
+        frontier = deque([robot.position])
+        while frontier:
+            room = frontier.popleft()
+            if distances[room] >= robot.sensor_range:
+                continue
+            for edge in self.graph.get(room, []):
+                if not edge.open:
+                    continue
+                if edge.target not in distances:
+                    distances[edge.target] = distances[room] + 1
+                    frontier.append(edge.target)
+        visible_sources = {
+            room for room, distance in distances.items()
+            if distance < robot.sensor_range
+        }
+        unknown_edges = [
+            (source, edge)
+            for source in visible_sources
+            for edge in self.graph.get(source, [])
+            if (source, edge.target) not in known_edges
+        ]
         if not unknown_edges:
             return []
         if robot.energy < self.scan_energy:
@@ -854,30 +1049,52 @@ class World:
             if robot.energy - self.scan_energy < return_reserve:
                 return [f"{robot.id}: scan skipped to preserve return-to-charge energy"]
 
+        if not self._action_succeeds(robot, "scan"):
+            return [f"{robot.id}: scan failed (reliability {robot.reliability:.0%})"]
+
         robot.energy -= self.scan_energy
         self.energy_consumed += self.scan_energy
         self.exploration_metrics["scans"] += 1
         messages = []
-        for edge in unknown_edges:
-            edge.known = True
-            newly_discovered = edge.target not in self.discovered
-            self.discovered.add(edge.target)
+        for source, edge in unknown_edges:
+            known_edges.add((source, edge.target))
+            if self.communication_connected[robot_id]:
+                edge.known = True
+            newly_discovered = edge.target not in self.robot_discovered[robot_id]
+            self.robot_discovered[robot_id].add(edge.target)
+            if self.communication_connected[robot_id]:
+                newly_discovered_globally = edge.target not in self.discovered
+                self.discovered.add(edge.target)
+            else:
+                newly_discovered_globally = False
             reverse = next(
                 (candidate for candidate in self.graph.get(edge.target, [])
-                 if candidate.target == robot.position),
+                 if candidate.target == source),
                 None,
             )
             if reverse is not None:
-                reverse.known = True
-            if newly_discovered:
+                known_edges.add((edge.target, source))
+                if self.communication_connected[robot_id]:
+                    reverse.known = True
+            if newly_discovered_globally:
                 self.exploration_metrics["rooms_revealed"] += 1
-                messages.append(f"{robot.id}: discovered room {edge.target} from {robot.position}")
+            if newly_discovered:
+                if self.communication_connected[robot_id]:
+                    messages.append(f"{robot.id}: discovered room {edge.target} from {source}")
+                else:
+                    messages.append(
+                        f"{robot.id}: locally discovered room {edge.target} from {source} "
+                        "(map not shared during outage)"
+                    )
             else:
-                messages.append(f"{robot.id}: mapped connection {robot.position}-{edge.target}")
+                messages.append(f"{robot.id}: mapped connection {source}-{edge.target}")
             self._reveal_resources_in_room(edge.target, messages, robot.id)
-        self.invalidate_navigation_cache(
-            changed_sources={robot.position, *(edge.target for edge in unknown_edges)}
-        )
+        if self.communication_connected[robot_id]:
+            self._share_global_map()
+            self.invalidate_navigation_cache(
+                changed_sources={source for source, _ in unknown_edges}
+                | {edge.target for _, edge in unknown_edges}
+            )
         return messages
 
     def _frontier_target(
@@ -888,15 +1105,25 @@ class World:
     ) -> tuple[str, int] | None:
         """Choose the reachable known room with the most unknown exits per travel cost."""
         started = perf_counter_ns()
-        tree = dijkstra_tree(self.graph, robot.position, forbidden_nodes=forbidden_rooms)
+        robot_graph = self._robot_graph(robot)
+        tree = dijkstra_tree(robot_graph, robot.position, forbidden_nodes=forbidden_rooms)
         self.search_metrics["expanded_nodes"] += tree.expanded_nodes
         self.search_metrics["frontier_pushes"] += tree.frontier_pushes
         self.search_metrics["calls"] += 1
         if energy_to_charger is None:
             energy_to_charger = self._energy_routes_to_chargers(forbidden_rooms)[0]
         candidates = []
-        for room in sorted(self.discovered):
-            unknown_count = sum(not edge.known for edge in self.graph.get(room, []))
+        known_rooms = (
+            self.robot_discovered[robot.id]
+            if not self.communication_connected[robot.id]
+            else self.discovered
+        )
+        known_edges = self.robot_known_edges[robot.id]
+        for room in sorted(known_rooms):
+            unknown_count = sum(
+                (room, edge.target) not in known_edges
+                for edge in self.graph.get(room, [])
+            )
             if unknown_count == 0:
                 continue
             route = tree.path_to(room)
@@ -1074,6 +1301,7 @@ class World:
                                 edge.known = True
                                 changed_sources.add(source)
                     self.invalidate_navigation_cache(changed_sources=changed_sources)
+                    self._share_global_map()
                     self.event_metrics["rooms_revealed"] += int(newly_revealed)
                     messages.append(f"EVENT {event_id}: room {room} and adjacent links revealed")
                 elif event_type == "reactor_shutdown":
@@ -1177,6 +1405,9 @@ class World:
                 f"EVENT {event_id}: connection {source}-{target} {state}; "
                 f"{invalidated} planned route(s) affected"
             )
+        for robot_id in tuple(self._reconnected_robot_ids):
+            if self.communication_connected[robot_id]:
+                self._reconcile_robot_map(robot_id, messages)
         return messages
 
     def _true_search(self, start: str) -> tuple[dict[str, int], dict[str, str | None]]:
@@ -1205,7 +1436,10 @@ class World:
         return list(reversed(route))
 
     def _energy_routes_to_chargers(
-        self, forbidden_rooms: set[str] | None = None
+        self,
+        forbidden_rooms: set[str] | None = None,
+        *,
+        known_edges: set[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
         """Return minimum known-path energy, next hop, and charger for each room."""
         started = perf_counter_ns()
@@ -1215,7 +1449,11 @@ class World:
             if source in blocked:
                 continue
             for edge in edges:
-                if edge.open and edge.known and edge.target not in blocked:
+                if (
+                    edge.open
+                    and (edge.known if known_edges is None else (source, edge.target) in known_edges)
+                    and edge.target not in blocked
+                ):
                     reverse_graph[edge.target].append((source, edge.energy))
 
         distances: dict[str, float] = {}
@@ -1543,12 +1781,18 @@ class World:
         risk_weight: float = 2.0,
         forbidden_nodes: set[str] | None = None,
         forbidden_edges: set[tuple[str, str]] | None = None,
+        robot_id: str | None = None,
     ) -> SearchResult:
+        robot = next((item for item in self.robots if item.id == robot_id), None)
+        private_map = robot is not None and not self.communication_connected[robot_id]
+        graph = self._robot_graph(robot) if private_map else self.graph
+        if private_map and algorithm.lower() == "lpa*":
+            algorithm = "dijkstra"
         scale = None
         if algorithm.lower() == "astar":
             scale = self._heuristic_scale_cache.get(risk_weight)
             if scale is None:
-                scale = heuristic_scale(self.graph, self.coordinates, risk_weight)
+                scale = heuristic_scale(graph, self.coordinates, risk_weight)
                 self._heuristic_scale_cache[risk_weight] = scale
         started = perf_counter_ns()
         if algorithm.lower() == "lpa*":
@@ -1558,14 +1802,14 @@ class World:
             planner = self._lpa_planners.get(key)
             if planner is None:
                 planner = LifelongPlanningAStar(
-                    self.graph, start, goal, risk_weight=risk_weight,
+                    graph, start, goal, risk_weight=risk_weight,
                     coordinates=self.coordinates,
                 )
                 self._lpa_planners[key] = planner
             result = planner.shortest_path()
         else:
             result = search(
-                self.graph,
+                graph,
                 start,
                 goal,
                 algorithm=algorithm,
@@ -1805,7 +2049,9 @@ class World:
                 route_cost += delivery_cost
                 deadline_bonus = 0.0
                 if objective.deadline is not None:
-                    estimated_turns = max(1, route_hops)
+                    estimated_turns = max(
+                        1, math.ceil(route_hops / robot.movement_speed)
+                    )
                     if transport_artifact and not objective.collected:
                         # Approximate delivery turns from the already-computed
                         # delivery cost without another graph search per pair.
@@ -2136,6 +2382,17 @@ class World:
         for robot in self.robots:
             if robot.health <= 0:
                 continue
+            robot_energy_to_charger = energy_to_charger
+            robot_energy_next_hop = energy_next_hop
+            if not self.communication_connected[robot.id]:
+                (
+                    robot_energy_to_charger,
+                    robot_energy_next_hop,
+                    _,
+                ) = self._energy_routes_to_chargers(
+                    hostile_rooms,
+                    known_edges=self.robot_known_edges[robot.id],
+                )
             objective = assignments.get(robot.id)
             decision_action = None
             if self._pending_irreversible_action is not None:
@@ -2193,7 +2450,9 @@ class World:
                 frontier = None
                 if "scan" in robot.capabilities:
                     log.extend(self.scan(robot.id))
-                    frontier = self._frontier_target(robot, hostile_rooms, energy_to_charger)
+                    frontier = self._frontier_target(
+                        robot, hostile_rooms, robot_energy_to_charger
+                    )
 
                 resource_task = self._resource_recovery_target(
                     robot, hostile_rooms, energy_to_charger, reserved_resources
@@ -2207,7 +2466,7 @@ class World:
                         f"{robot.id}: assigned to recover {resource.kind} cache {resource.id}"
                     )
                 else:
-                    return_energy = energy_to_charger.get(robot.position, math.inf)
+                    return_energy = robot_energy_to_charger.get(robot.position, math.inf)
                     needs_recharge = (
                         bool(self.charging_stations)
                         and robot.energy < robot.max_energy
@@ -2216,10 +2475,10 @@ class World:
                     if (
                         needs_recharge
                         and return_energy <= robot.energy
-                        and robot.position in energy_next_hop
-                        and energy_next_hop[robot.position] != robot.position
+                        and robot.position in robot_energy_next_hop
+                        and robot_energy_next_hop[robot.position] != robot.position
                     ):
-                        target_room = energy_next_hop[robot.position]
+                        target_room = robot_energy_next_hop[robot.position]
                         task_kind = "recharge"
                         priority_reward = math.inf
                     elif frontier is not None:
@@ -2229,7 +2488,10 @@ class World:
             if target_room is None or target_room == robot.position:
                 continue
 
-            baseline = self.find_path(robot.position, target_room, forbidden_nodes=hostile_rooms).path
+            baseline = self.find_path(
+                robot.position, target_room, forbidden_nodes=hostile_rooms,
+                robot_id=robot.id,
+            ).path
             if not baseline or len(baseline) < 2:
                 continue
             baseline_energy = sum(
@@ -2244,7 +2506,10 @@ class World:
         candidates.sort(key=lambda item: (item[0], item[1]))
         joint_first_moves: dict[str, str] = {}
         joint_eligible_candidates = [
-            candidate for candidate in candidates if candidate[6] != "resource_recovery"
+            candidate for candidate in candidates
+            if candidate[6] != "resource_recovery"
+            and candidate[2].movement_speed == 1
+            and self.communication_connected[candidate[2].id]
         ]
         joint_candidates = joint_eligible_candidates[:4]
         self.joint_state_metrics["robot_limit_fallbacks"] += max(
@@ -2314,7 +2579,15 @@ class World:
         cbs_paths: dict[str, list[str]] = {}
         cbs_arrivals: dict[str, int] = {}
         if len(candidates) >= 2:
-            if len(candidates) > 8 or len(self.graph) > 2_000:
+            if (
+                len(candidates) > 8
+                or len(self.graph) > 2_000
+                or any(
+                    robot.movement_speed > 1
+                    or not self.communication_connected[robot.id]
+                    for _, _, robot, _, _, _, _ in candidates
+                )
+            ):
                 self.coordination_metrics["cbs_fallbacks"] += 1
             else:
                 safe_graph = {
@@ -2386,6 +2659,8 @@ class World:
         for robot in sorted(self.robots, key=lambda item: item.id):
             if robot.health <= 0:
                 continue
+            if not self.communication_connected[robot.id]:
+                continue
             if robot.id in moving_robot_ids or robot.position not in route_rooms:
                 continue
             alternatives = []
@@ -2423,7 +2698,7 @@ class World:
             reserved_destinations.add(edge.target)
             reserved_edges.add(tuple(sorted((previous_position, edge.target))))
             self.coordination_metrics["yield_moves"] += 1
-            self.discovered.add(edge.target)
+            self._record_room_discovered(robot.id, edge.target)
             log.append(f"{robot.id}: yielded passage to {edge.target} (-{edge.energy:g} energy)")
 
         for _, _, robot, objective, target_room, baseline, task_kind in candidates:
@@ -2464,6 +2739,7 @@ class World:
                     target_room,
                     forbidden_nodes=forbidden_nodes,
                     forbidden_edges=reserved_edges,
+                    robot_id=robot.id,
                 ).path
             )
 
@@ -2479,6 +2755,7 @@ class World:
                     target_room,
                     forbidden_nodes=forbidden_nodes - {planned_joint_move},
                     forbidden_edges=reserved_edges,
+                    robot_id=robot.id,
                 ).path
                 if continuation:
                     route = [robot.position, *continuation]
@@ -2505,51 +2782,97 @@ class World:
                 log.append(f"{robot.id}: insufficient energy to reach and execute the planned action")
                 continue
 
-            edge = self.edge(route[0], route[1])
-            if self.charging_stations and (
-                robot.energy - edge.energy
-                < energy_to_charger.get(edge.target, math.inf) + action_energy_reserve
-            ):
-                self.coordination_metrics["blocked_moves"] += 1
-                log.append(f"{robot.id}: move would consume its return-to-charge reserve")
-                continue
             if len(baseline) > 1 and route[1] != baseline[1]:
                 self.coordination_metrics["rerouted_moves"] += 1
                 log.append(f"{robot.id}: rerouted around traffic")
+            if not self._action_succeeds(robot, "move"):
+                log.append(
+                    f"{robot.id}: movement failed (reliability {robot.reliability:.0%})"
+                )
+                continue
 
-            previous_position = robot.position
-            movement_edge = tuple(sorted((previous_position, edge.target)))
-            if occupancy[edge.target] > 0 or movement_edge in reserved_edges:
-                self.coordination_metrics["actual_collisions"] += 1
-            reserved_destinations.add(edge.target)
-            reserved_edges.add(movement_edge)
-            occupancy[previous_position] -= 1
-            if occupancy[previous_position] <= 0:
-                del occupancy[previous_position]
-            occupancy[edge.target] += 1
-            robot.position = edge.target
-            robot.energy -= edge.energy
-            self.energy_consumed += edge.energy
-            self.discovered.add(robot.position)
-            self._reveal_resources_in_room(robot.position, log, robot.id)
-            self._collect_resources_at_room(robot, log)
-            log.append(f"{robot.id} -> {robot.position} (-{edge.energy:g} energy)")
+            movement_energy_to_charger = energy_to_charger
+            if not self.communication_connected[robot.id]:
+                movement_energy_to_charger = self._energy_routes_to_chargers(
+                    hostile_rooms,
+                    known_edges=self.robot_known_edges[robot.id],
+                )[0]
+            moves_this_turn = 0
+            route_steps = zip(route[:robot.movement_speed], route[1:robot.movement_speed + 1])
+            for source, destination in route_steps:
+                if source != robot.position:
+                    break
+                edge = self.edge(source, destination)
+                edge_key = tuple(sorted((source, destination)))
+                if not edge.open or (
+                    not self.communication_connected[robot.id]
+                    and (source, destination) not in self.robot_known_edges[robot.id]
+                ):
+                    log.append(f"{robot.id}: local route is blocked at {source}-{destination}")
+                    break
+                if (
+                    destination in hostile_rooms
+                    or occupancy[destination] > 0
+                    or destination in reserved_destinations
+                    or edge_key in reserved_edges
+                ):
+                    log.append(f"{robot.id}: stopped before conflict at {destination}")
+                    break
+                if robot.energy < edge.energy:
+                    log.append(f"{robot.id}: stopped; insufficient energy for {source}-{destination}")
+                    break
+                if self.charging_stations and (
+                    robot.energy - edge.energy
+                    < movement_energy_to_charger.get(destination, math.inf)
+                    + action_energy_reserve
+                ):
+                    log.append(f"{robot.id}: stopped to preserve its return-to-charge reserve")
+                    break
 
-            if objective is not None and self._is_transport_artifact(objective):
-                if not objective.collected and robot.position == objective.location:
-                    self._collect_artifact(objective, robot, log, hostile_rooms)
-                elif objective.collected and robot.position == objective.delivery_location:
-                    self._deliver_artifact(objective, robot, log)
-            elif objective is not None and robot.position == objective.location:
-                objective.complete = True
-                self.mission_rewards += objective.reward
-                log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
-            elif task_kind == "exploration":
-                log.append(f"{robot.id}: moved toward unexplored frontier {target_room}")
-            elif task_kind == "recharge":
-                log.append(f"{robot.id}: returning to recharge at {target_room}")
-            elif task_kind == "resource_recovery":
-                log.append(f"{robot.id}: moving to recover resources at {target_room}")
+                occupancy[source] -= 1
+                if occupancy[source] <= 0:
+                    del occupancy[source]
+                occupancy[destination] += 1
+                robot.position = destination
+                robot.energy -= edge.energy
+                self.energy_consumed += edge.energy
+                reserved_destinations.add(destination)
+                reserved_edges.add(edge_key)
+                self._record_room_discovered(robot.id, destination)
+                self._reveal_resources_in_room(destination, log, robot.id)
+                self._collect_resources_at_room(robot, log)
+                moves_this_turn += 1
+                log.append(f"{robot.id} -> {destination} (-{edge.energy:g} energy)")
+
+                reached_objective = False
+                if objective is not None and self._is_transport_artifact(objective):
+                    if not objective.collected and robot.position == objective.location:
+                        self._collect_artifact(objective, robot, log, hostile_rooms)
+                        reached_objective = True
+                    elif objective.collected and robot.position == objective.delivery_location:
+                        self._deliver_artifact(objective, robot, log)
+                        reached_objective = True
+                elif objective is not None and robot.position == objective.location:
+                    objective.complete = True
+                    self.mission_rewards += objective.reward
+                    log.append(f"OBJECTIVE {objective.id} completed (+{objective.reward:g})")
+                    reached_objective = True
+                    if "scan" in robot.capabilities:
+                        log.extend(self.scan(robot.id))
+
+                if reached_objective or robot.position == target_room:
+                    if task_kind == "exploration":
+                        log.append(f"{robot.id}: reached unexplored frontier {target_room}")
+                    elif task_kind == "recharge":
+                        log.append(f"{robot.id}: returning to recharge at {target_room}")
+                    elif task_kind == "resource_recovery":
+                        log.append(f"{robot.id}: reached resource cache {target_room}")
+                    break
+
+            if moves_this_turn == 0:
+                self.coordination_metrics["blocked_moves"] += 1
+                if not any(event.startswith(f"{robot.id}:") for event in log[-2:]):
+                    log.append(f"{robot.id}: unable to make a safe move this turn")
 
         occupied_hostile_rooms = {hostile.position for hostile in self.hostiles}
         self._observe_hostile_learning(robot_rooms_before_move, hostile_rooms_before_move, log)

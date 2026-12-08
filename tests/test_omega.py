@@ -508,6 +508,135 @@ class AssignmentAndSimulationTests(unittest.TestCase):
         self.assertEqual(world.robots[0].energy, 3)
         self.assertEqual(world.energy_consumed, 1)
 
+    def test_sensor_range_reveals_rooms_and_links_only_inside_hop_radius(self):
+        world = World({
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "C"}],
+            },
+            "robots": [{
+                "id": "R1", "role": "Scout", "position": "A", "energy": 3,
+                "abilities": ["scan"], "sensor_range": 2,
+            }],
+            "objectives": [],
+        })
+
+        events = world.scan("R1")
+
+        self.assertEqual(world.discovered, {"A", "B", "C"})
+        self.assertTrue(world.edge("B", "C").known)
+        self.assertFalse(world.edge("C", "D").known)
+        self.assertEqual(world.robots[0].energy, 2)
+        self.assertTrue(any("discovered room C" in event for event in events))
+
+    def test_disconnected_robot_keeps_private_map_until_reconnection(self):
+        world = World({
+            "initially_known": ["A"],
+            "initially_known_edges": [],
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}],
+            },
+            "robots": [{
+                "id": "R1", "role": "Scout", "position": "A", "energy": 5,
+                "abilities": ["scan"],
+            }, {
+                "id": "R2", "role": "Engineer", "position": "C", "energy": 5,
+                "abilities": ["repair"],
+            }],
+            "objectives": [],
+            "events": [{
+                "id": "blackout", "turn": 1, "type": "communication_loss",
+                "robot_ids": ["R1"], "duration": 1,
+            }],
+        })
+
+        first_turn = world.step()
+
+        self.assertFalse(world.communication_connected["R1"])
+        self.assertIn("B", world.robot_discovered["R1"])
+        self.assertNotIn("B", world.discovered)
+        self.assertNotIn("B", world.robot_discovered["R2"])
+        self.assertNotIn(("A", "B"), world.robot_known_edges["R2"])
+        self.assertFalse(world.edge("A", "B").known)
+        self.assertTrue(any("locally discovered room B" in event for event in first_turn))
+
+        second_turn = world.step()
+
+        self.assertTrue(world.communication_connected["R1"])
+        self.assertIn("B", world.discovered)
+        self.assertIn("B", world.robot_discovered["R2"])
+        self.assertIn(("A", "B"), world.robot_known_edges["R2"])
+        self.assertTrue(world.edge("A", "B").known)
+        self.assertEqual(world.communication_metrics["map_reconciliations"], 1)
+        self.assertEqual(world.communication_metrics["rooms_shared_after_outage"], 1)
+        self.assertEqual(world.communication_metrics["links_shared_after_outage"], 1)
+        self.assertTrue(any("merged local map (+1 rooms, +1 links)" in event for event in second_turn))
+
+    def test_movement_speed_crosses_multiple_corridors_per_turn(self):
+        world = World({
+            "initially_known": ["A", "B", "C", "D"],
+            "initially_known_edges": [["A", "B"], ["B", "C"], ["C", "D"]],
+            "graph": {
+                "A": [{"target": "B"}],
+                "B": [{"target": "A"}, {"target": "C"}],
+                "C": [{"target": "B"}, {"target": "D"}],
+                "D": [{"target": "C"}],
+            },
+            "robots": [{
+                "id": "R1", "role": "Engineer", "position": "A", "energy": 5,
+                "abilities": ["repair"], "movement_speed": 2,
+            }],
+            "objectives": [{
+                "id": "O1", "kind": "repair", "location": "D", "reward": 5,
+                "required_ability": "repair",
+            }],
+        })
+
+        events = world.step()
+
+        self.assertEqual(world.robots[0].position, "C")
+        self.assertEqual(world.robots[0].energy, 3)
+        self.assertTrue(any("R1 -> B" in event for event in events))
+        self.assertTrue(any("R1 -> C" in event for event in events))
+        self.assertFalse(world.objectives[0].complete)
+
+        world.step()
+
+        self.assertEqual(world.robots[0].position, "D")
+        self.assertTrue(world.objectives[0].complete)
+
+    def test_zero_reliability_causes_repeatable_movement_failure(self):
+        scenario = {
+            "seed": 71,
+            "graph": {"A": [{"target": "B"}], "B": [{"target": "A"}]},
+            "robots": [{
+                "id": "R1", "role": "Engineer", "position": "A", "energy": 3,
+                "abilities": ["repair"], "reliability": 0,
+            }],
+            "objectives": [{
+                "id": "O1", "kind": "repair", "location": "B", "reward": 5,
+                "required_ability": "repair",
+            }],
+        }
+        first = World(scenario)
+        second = World(scenario)
+
+        first_events = first.step()
+        second_events = second.step()
+
+        self.assertEqual(first.robots[0].position, "A")
+        self.assertEqual(second.robots[0].position, "A")
+        self.assertEqual(first.reliability_metrics, second.reliability_metrics)
+        self.assertEqual(first.reliability_metrics["failures"], 1)
+        self.assertTrue(any("movement failed (reliability 0%)" in event for event in first_events))
+        self.assertEqual(first_events, second_events)
+
     def test_scan_preserves_energy_needed_to_return_to_charger(self):
         world = World({
             "graph": {
